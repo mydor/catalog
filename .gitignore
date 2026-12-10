@@ -1,3 +1,26 @@
+# vim swap files
+.*.sw[o-z]
+
+# sql dump files
+*.sql
+!backup/*.sql
+
+# old venv setup
+pyvenv.cfg
+bin/
+include/
+lib/
+lib64
+lib64/
+
+# sensitive data
+.db.env
+
+*.old
+*.old[0-9]*
+
+
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -158,9 +181,6 @@ venv/
 ENV/
 env.bak/
 venv.bak/
-
-# Conda environments
-conda-meta/
 
 # Spyder project settings
 .spyderproject
