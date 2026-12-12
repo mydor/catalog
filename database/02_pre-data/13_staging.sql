@@ -5,7 +5,7 @@
 \restrict DisableCodeExecution
 
 -- Dumped from database version 18.4
--- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+2)
+-- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -138,10 +138,10 @@ CREATE TABLE staging.stg_books (
     format text,
     publisher text,
     authors text,
-    width text,
-    height text,
-    depth text,
-    weight text,
+    width_mm text,
+    height_mm text,
+    depth_mm text,
+    weight_g text,
     added_on text,
     updated_on text,
     raw_record jsonb
@@ -184,10 +184,10 @@ CREATE TABLE staging.stg_games (
     age_rating text,
     minimum_time text,
     maximum_time text,
-    width text,
-    height text,
-    depth text,
-    weight text,
+    width_mm text,
+    height_mm text,
+    depth_mm text,
+    weight_g text,
     box text,
     added_on text,
     updated_on text,

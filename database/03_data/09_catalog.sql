@@ -5,7 +5,7 @@
 \restrict DisableCodeExecution
 
 -- Dumped from database version 18.4
--- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+2)
+-- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -283,10 +283,34 @@ COPY catalog.work (work_id, series_id, title, sort_title, part_number, descripti
 
 
 --
+-- Data for Name: work_collection; Type: TABLE DATA; Schema: catalog; Owner: -
+--
+
+COPY catalog.work_collection (work_collection_id, parent_collection_id, collection_name, description) FROM stdin;
+\.
+
+
+--
+-- Data for Name: work_collection_member; Type: TABLE DATA; Schema: catalog; Owner: -
+--
+
+COPY catalog.work_collection_member (work_collection_id, work_id, sequence_number) FROM stdin;
+\.
+
+
+--
 -- Data for Name: work_credit; Type: TABLE DATA; Schema: catalog; Owner: -
 --
 
 COPY catalog.work_credit (work_id, contributor_id, role_id, credit_order, notes) FROM stdin;
+\.
+
+
+--
+-- Data for Name: work_genre; Type: TABLE DATA; Schema: catalog; Owner: -
+--
+
+COPY catalog.work_genre (work_id, genre_id) FROM stdin;
 \.
 
 
@@ -309,6 +333,14 @@ COPY catalog.work_relationship_type (work_relationship_type_id, relationship_cod
 4	PREQUEL_TO	Prequel
 5	ADAPTATION_OF	Adaptation
 6	SPINOFF_OF	Spinoff
+\.
+
+
+--
+-- Data for Name: work_tag; Type: TABLE DATA; Schema: catalog; Owner: -
+--
+
+COPY catalog.work_tag (work_id, tag_id) FROM stdin;
 \.
 
 
@@ -428,6 +460,13 @@ SELECT pg_catalog.setval('catalog.tag_tag_id_seq', 1, false);
 --
 
 SELECT pg_catalog.setval('catalog.taxonomy_node_taxonomy_node_id_seq', 1, false);
+
+
+--
+-- Name: work_collection_work_collection_id_seq; Type: SEQUENCE SET; Schema: catalog; Owner: -
+--
+
+SELECT pg_catalog.setval('catalog.work_collection_work_collection_id_seq', 1, false);
 
 
 --
