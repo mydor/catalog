@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+import logging
 import numpy as np
 import os
 import pandas as pd
@@ -11,96 +12,265 @@ import sqlalchemy
 import sys
 import warnings
 
+from collections.abc import Callable
+from decimal import Decimal
 from functools import wraps, lru_cache, cache
 from hashlib import sha256 as hashfunc
+from pgvector.sqlalchemy import Vector
 from pprint import pprint
-from sqlalchemy import create_engine, ForeignKey, String, Integer, BigInteger, MetaData, select, inspect, func
+from sqlalchemy.dialects.postgresql.base import ischema_names
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.ext.automap import automap_base
+from sqlalchemy import create_engine, ForeignKey, String, Integer, BigInteger, MetaData, select, inspect, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.dialects.postgresql.base import ischema_names
-from pgvector.sqlalchemy import Vector
+from typing import Any, overload
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, force=True)
 
 warnings.filterwarnings('ignore', category=UserWarning, module='openpyxl')
 
 ischema_names['vector'] = Vector
 
-DATABASE_HOST = os.environ['DB_HOST'] or '127.0.0.1'
-DATABASE_NAME = os.environ['DB_NAME'] or 'catalog'
-DATABASE_USER = os.environ['DB_USER'] or 'user'
-DATABASE_PASS = os.environ['DB_PASS'] or 'pass'
+DATABASE_HOST = os.getenv('DB_HOST', default='127.0.0.1')
+DATABASE_NAME = os.getenv('DB_NAME', default='catalog')
+DATABASE_USER = os.getenv('DB_USER', default='user')
+DATABASE_PASS = os.getenv('DB_PASS', default='pass')
+EXCEL_FILE    = os.getenv('EXCEL_FILE', default='/mnt/drobo/Public/Books.xlsm')
 DATABASE_URL  = f'postgresql+psycopg://{DATABASE_USER}:{DATABASE_PASS}@{DATABASE_HOST}/{DATABASE_NAME}'
 SYNC_ENGINE   = create_engine(DATABASE_URL.replace('+asyncpg', ''), echo=False)
 PICKLE_DIR    = 'cache/'
-EXCEL_FILE    = os.environ['EXCEL_FILE'] or '/mnt/drobo/Public/Books.xlsm'
 
-DB_ENGINE = create_async_engine(DATABASE_URL, pool_size=20, max_overflow=20, echo=True, isolation_level='REPATABLE READ')
-### AsyncSessionLocal = async_sessionmaker(bind=DB_ENGINE, expire_on_commit=False)
+# Using Decimal to avoid floating point issues
+IN2MM_FACTOR  = Decimal('25.4')
+OZ2G_FACTOR   = Decimal('28.349523125')
 
-# Load ORM from the actual schema/tables
-Base = automap_base()
-for s in ('ai', 'assets', 'catalog', 'circulation', 'integration', 'inventory', 'staging', 'storage', 'users'):
-    Base.metadata.reflect(bind = SYNC_ENGINE, schema=s)
+DB_ENGINE = None
+Base = None
+AppUser = None
+db_session = None
 
-Base.prepare()
+def db_connect() -> None:
+    """Connect to the database"""
 
-AppUser = Base.classes.app_user
+    global DB_ENGINE
+    global Base
+    global AppUser
+    global db_session
 
-db_session = Session(SYNC_ENGINE)
+    DB_ENGINE = create_async_engine(DATABASE_URL,
+                                    pool_size=20,
+                                    max_overflow=20,
+                                    echo=True,
+                                    isolation_level='REPEATABLE READ')
+    ### AsyncSessionLocal = async_sessionmaker(bind=DB_ENGINE, expire_on_commit=False)
+
+    # Load ORM from the actual schema/tables
+    Base = automap_base()
+    for s in ('ai', 'assets', 'catalog', 'circulation', 'integration', 'inventory', 'staging', 'storage', 'users'):
+        Base.metadata.reflect(bind = SYNC_ENGINE, schema=s)
+
+    Base.prepare()
+
+    AppUser = Base.classes.app_user
+
+    db_session = Session(SYNC_ENGINE)
+
+@overload
+def logit[**P, R](func: Callable[P, R]) -> Callable[P, R]: ...
+
+@overload
+def logit[**P, R](
+        func: None = None,
+        *,
+        level: int = logging.DEBUG,
+        ) -> Callable[[Callable[P, R]], Callable[P, R]]: ...
+
+def logit[**P, R](
+        func: Callable[P, R] | None = None,
+        *,
+        level: int = logging.DEBUG,
+        ) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
+    """Logging decorator
+
+    Args:
+        level: Log level (e.g., logging.INFO, logging.WARNING, logging.ERROR).
+
+    Returns:
+        The return of the decorated function return
+    """
+
+    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
+        @wraps(fn)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            result = fn(*args, **kwargs)
+
+            if logger.isEnabledFor(level):
+                args_repr = [repr(a) for a in args]
+                kwargs_repr = [f"{k}={v!r}" for k, v in kwargs.items()]
+                signature = ", ".join(args_repr + kwargs_repr)
+
+                logger.log(level, f"Calling {fn.__name__}({signature}) => {result!r}")
+
+            return result
+        return wrapper
+
+    if func is not None:
+        return decorator(func)
+
+    return decorator
 
 @lru_cache(maxsize=128)
-def in_to_mm(length):
-    return length * 25.4
+@logit(level=logging.DEBUG)
+def inch_to_mm(length: Decimal) -> Decimal:
+    """Convert inches to mm
+
+    Convert a length from inches to mm
+
+    Args:
+        length: Length in inches as a Decimal object
+
+    Returns:
+        A Decimal object of the length in mm
+    """
+    return length * IN2MM_FACTOR
 
 @lru_cache(maxsize=128)
-def mm_to_in(length):
-    return length / 25.4
+@logit(level=logging.DEBUG)
+def mm_to_inch(length: Decimal) -> Decimal:
+    """Convert mm to inches
+
+    Convert a length from mm to inches
+
+    Args:
+        length: Length in mm as a Decimal object
+
+    Returns:
+        A Decimal object of the length in inches
+    """
+    return length / IN2MM_FACTOR
 
 @lru_cache(maxsize=128)
-def oz_to_g(weight):
-    return weight * 28.349523125
+@logit(level=logging.DEBUG)
+def oz_to_g(weight: Decimal) -> Decimal:
+    """Convert ounces to grams
+
+    Convert a weight from ounces to grams
+
+    Args:
+        weight: Weight in ounces as a Decimal object
+
+    Returns:
+        A Decimal object of the weight in grams
+    """
+    return  weight * OZ2G_FACTOR
 
 @lru_cache(maxsize=128)
-def g_to_oz(weight):
-    return weight / 28.349523125
+@logit(level=logging.DEBUG)
+def g_to_oz(weight: Decimal) -> Decimal:
+    """Convert grams to ounces
 
-def find_header_row(df, idx_col_name='#'):
+    Convert a weight from grams to ounces
+
+    Args:
+        weight: Weight in grams as a Decimal object
+
+    Returns:
+        A Decimal object of the weight in ounces
+    """
+    return  weight / OZ2G_FACTOR
+
+def find_header_row(
+        df: pd.DataFrame,
+        idx_col_name: str = '#',
+        ) -> int:
+    """Find the header row
+
+    Find the header row in the pd.DataFrame given the header to search for
+
+    Args:
+        df: The pd.DataFrame to search
+        idx_col_name: The name of the first Column
+
+    Returns:
+        The row number the header was found on
+    """
     row = (df.iloc[:, 0] == idx_col_name).idxmax()
     return row
 
-def normalize_headers(headers):
-    return [x.replace(' ', '_').replace('_#', '_Num').replace('Qty.', 'Qty') for x in headers]
+def normalize_headers(headers: list) -> list:
+    """Normalize headers
 
-def get_real_dataframe(df, idx_col_name='#', nan_col_check='Title', last_col_name='Added', keep_cols=None):
+    Normalize headers by replacing spaces with _, "_#" with "_Num", removing trailing "."
+    Also changes blank Author headers to actually have Author
+
+    Args:
+        headers: List of header names
+
+    Returns:
+        List of sanitized header names
+    """
+
+    new_headers = []
+    has_author = False
+
+    for idx, header in enumerate(headers):
+        # Make sure the blank author headings say Author
+        if has_author:
+            if header == '':
+                header = 'Author'
+
+            else:
+                has_author = False
+
+        elif header == 'Author':
+            has_author = True
+
+
+        # Replace spaces in header name with _
+        header = header.replace(' ', '_')
+
+        # Replace _# in header with _Num, since # causes pandas problems
+        header = header.replace('_#', '_Num')
+
+        # Remove trailing "."
+        while header.endswith('.'):
+            header = header[:-1]
+
+        new_headers.append(header)
+
+    return new_headers
+
+def get_real_dataframe(
+        df: pd.DataFrame,
+        idx_col_name: str = '#',
+        nan_col_check: str = 'Title',
+        ) -> pd.DataFrame:
+    """Basic cleanup of excel sheet pd.DataFrame
+
+    Performs some basic DataFrame cleanup, removing blank rows, fixing column headers,
+    dropping columns without headers, setting the DataFrame index column, and
+    converting NaN values to blanks
+
+    Args:
+        df: The pd.DataFrame to operate on
+        idx_col_name: The column name to make the DataFrame index column
+        nan_col_check: The column name to check for blank rows
+
+    Returns:
+        A normalized pd.DataFrame
+    """
     # Find and set the column headers
     header_row = find_header_row(df, idx_col_name)
 
     headers = df.iloc[header_row].fillna('').astype(str).tolist()
-    # Book header fix
-    if 'Author' in headers:
-        author_idx = headers.index('Author')
-        for x in range(author_idx+1, len(headers)):
-            # If the column already has a name, abort
-            if headers[x] != '':
-                break
 
-            # If the previous column was 'Author', set the new, blank, column to 'Author'
-            if headers[x-1] == 'Author':
-                headers[x] = 'Author'
-        # Now, set the first one to plural Authors
-        headers[author_idx] = 'Authors'
-
-    # Replace spaces in header name with _
-    # Replace _# in header with _Num, since # causes pandas problems
-    # Replace Qty. with Qty, since pandas columns ending with . causes problems
+    # Standardize header names
     headers = normalize_headers(headers)
 
+    # Set the headers in the dataframe
     df = pd.DataFrame(df.iloc[header_row+1:].values, columns=headers)
-
-    if keep_cols:
-        df = df.drop(columns=df.columns.difference(normalize_headers(keep_cols)))
 
     # Drop columns without headers
     df = df.loc[:, ~df.columns.str.strip().isin([''])]
@@ -116,12 +286,27 @@ def get_real_dataframe(df, idx_col_name='#', nan_col_check='Title', last_col_nam
 
     return df
 
-def load_df(workbook=None, sheet=None, last_col_name=None, keep_cols=None, nan_col_check=None, idx_col_name=None):
+def load_sheet(
+        workbook: dict[str, pd.DataFrame] = None,
+        sheet: str = None,
+        nan_col_check: str = None,
+        idx_col_name: str = '#',
+        ) -> pd.DataFrame:
+    """Load the excel sheet as a pd.DataFrame
+
+    Given the pd.read_excel, get a specific sheet
+
+    Args:
+        workbook: A dict of the excel workbook from pd.read_excel
+        sheet: The sheet name to load
+        nan_col_check: The column to check for empty rows
+        idx_col_name: The column name of the index column
+
+    Returns:
+        A pd.DataFrame of the specified excel sheet
+    """
     print('-'*50)
     print(f"Loading {sheet}")
-
-    if idx_col_name is None:
-        idx_col_name = '#'
 
     raw_file = f'{PICKLE_DIR}{sheet}-raw.pkl'
     if workbook is not None:
@@ -137,11 +322,11 @@ def load_df(workbook=None, sheet=None, last_col_name=None, keep_cols=None, nan_c
         print(f'Loading RAW from {raw_file}')
         df = pd.read_pickle(raw_file)
 
-    df = get_real_dataframe(df,
+    df = get_real_dataframe(
+            df,
             idx_col_name=idx_col_name,
             nan_col_check=nan_col_check,
-            last_col_name=last_col_name,
-            keep_cols=keep_cols)
+            )
 
 
     cleaned_file = f'{PICKLE_DIR}{sheet}.pkl'
@@ -150,25 +335,20 @@ def load_df(workbook=None, sheet=None, last_col_name=None, keep_cols=None, nan_c
 
     return df
 
-### TODO: don't use 'func' here, confusion with sqlalchemy 'func'
-def showit(func):
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        result = func(*args, **kwargs)
-
-        #print(result.iloc[:1])
-        #print(result.iloc[:1].to_json())
-
-        return result
-    return wrapper
-
 @lru_cache(maxsize=128)
-def staging_batch(sheet = None, user=None):
-    if sheet is None:
-        raise ValueError('Excel sheet name cannot be None')
+def staging_batch(
+        sheet: str,
+        user: int,
+        ) -> sqlalchemy.ext.automap.AutomapBase:
+    """Get the staging batch key from the database
 
-    if user is None:
-        raise ValueError('Excel user cannot be None')
+    Args:
+        sheet: Sheet name of the excel workbook we are processing
+        user: User id number
+
+    Returns:
+        sqlalchemy automap of the table row for our batch
+    """
 
     uri = f'file://{EXCEL_FILE}#{sheet}'
 
@@ -199,56 +379,56 @@ def staging_batch(sheet = None, user=None):
 
     return batch
 
-def row_to_dict(row):
+def row_to_dict(row: pd.Series) -> dict:
+    """Convert a row of data to a dict
+
+    Args:
+        row: A pd.Series of row data
+
+    Returns:
+        A key:value dictionary
+    """
     raw = row.copy()
     raw['idx'] = raw.name
 
     return raw.to_dict()
 
-def store_staging1(df, sheet=None, user=None, orm=None, mapping=None):
-    batch = staging_batch(sheet = sheet, user = user)
+def store_staging(
+        df: pd.DataFrame,
+        sheet: str = None,
+        user: int = None,
+        orm: sqlalchemy.orm.decl_api.DeclarativeMeta = None,
+        ) -> None:
+    """Store the pd.DataFrame to the staging table
 
+    Iterate over the DataFrame and store the rows to the correct staging table
+
+    Args:
+        df: The pd.DataFrame of the media table
+        sheet: The excel sheet name
+        user: The user id for this data
+        orm: The sqlalchemy.orm to use for the table
+
+    """
+
+    batch = staging_batch(sheet=sheet, user=user)
+
+    df = df.astype(object).where(pd.notnull(df), None)
+
+    columns = [col.key for col in inspect(orm).column_attrs]
     for idx, row in df.iterrows():
-        record = orm()
+        record = {}
 
-        for src_attr, dst_attr in mapping.items():
-            setattr(record, dst_attr, getattr(row, src_attr, ''))
-    
-        record.import_batch_id = batch.import_batch_id
-        record.source_row_number = row.name
-        record.raw_record = row_to_dict(row)
-    
-        db_session.add(record)
-    
-        # the ORM class model does not support ON CONFLICT
-        # so with throw an Integrity Error on duplicates
-        try:
-            db_session.commit()
-        except sqlalchemy.exc.IntegrityError:
-            #print(f'Duplicate row: {row}')
-            db_session.rollback()
+        for column in columns:
+            if column not in row:
+                continue
+            record[column] = getattr(row, column, 'N/A')
 
-def store_staging2(df, sheet=None, user=None, orm=None, mapping=None):
-    batch = staging_batch(sheet = sheet, user = user)
-
-    for idx, row in df.iterrows():
-        record = {
+        record.update({
                 'import_batch_id': batch.import_batch_id,
                 'source_row_number': row.name,
                 'raw_record': row_to_dict(row)
-                }
-
-        for src_attr, dst_attr in mapping.items():
-            data = getattr(row, src_attr, '')
-            if isinstance(data, list):
-                fh = io.StringIO()
-                writer = csv.writer(fh, quoting=csv.QUOTE_NONNUMERIC)
-                writer.writerow(data)
-                data = fh.getvalue().strip()
-            record[dst_attr] = data
-
-        ### pprint(record)
-        ### raise RuntimeError
+                })
 
         insert_stmt = insert(orm).values(record)
         insert_stmt = insert_stmt.on_conflict_do_nothing()
@@ -257,39 +437,101 @@ def store_staging2(df, sheet=None, user=None, orm=None, mapping=None):
 
     db_session.commit()
 
-STORE_STAGING = store_staging2
+def apply_pipeline(
+        x: str,
+        functions: [list | tuple],
+        ) -> str:
+    """Apply a series of functions to the data
 
-@showit
-def load_books(workbook=None, sheet='Books', last_col_name='d'):
+    Args:
+        x: The string to apply functions to
+        functions: A list, or tuple, of functions to apply in order
+
+    Returns:
+        The resulting string after all functions have been applied
+    """
+
+    # Just return the starting value if value is NA, blank, or no functions provided
+    if pd.isna(x) or str(x).strip() == '' or functions is None:
+        return x
+
+    for f in functions:
+        x = f(x)
+
+    return x
+
+def map_columns(
+        df: pd.DataFrame,
+        mapping: dict[str | list | tuple] = None
+        ) -> pd.DataFrame:
+    """Map excel columns to staging columns
+
+    Maps the excel column names to the staging column names, and transforms
+    data as needed
+
+    Args:
+        df: The pd.DataFrame if the excel sheet to work on
+        mapping: Dict of old names to new names, and any transform functions needed
+
+    Returns:
+        Updated pd.DataFrame
+    """
+
+    # mapping = {
+    #   old_column1: new_column1,
+    #   old_column2: (new_column2, inch_to_mm[, ...])
+    # }
+    #
+    # first will just rename old_column1 to new_column1
+    # second will rename old_column2 to new_column2 AND apply the listed functions to the values
+    xform = {}
+
+    # First handle the column renames
+    # And store a list of columns to apply functions to
+    for old_name, new_name in mapping.items():
+        if isinstance(new_name, tuple):
+            xform.update({new_name[0]: list(new_name[1:])})
+            new_name = new_name[0]
+
+        df = df.rename(columns={old_name: new_name})
+
+    # Apply the functions to the columns
+    for column, functions in xform.items():
+        if column not in df.columns:
+            print(f"WARNING: '{column}' not found in df.columns!")
+            continue
+
+        df[column] = df[column].apply(
+                apply_pipeline,
+                functions=functions
+                )
+
+    return df
+
+@logit(level=logging.DEBUG)
+def load_books(
+        workbook: dict[str, pd.DataFrame] =None,
+        sheet: str = 'Books',
+        ) -> pd.DataFrame:
+    """Load books data from excel
+
+    Args:
+        workbook: Dict of the excel workbook
+        sheet: The sheet name we want to load
+
+    Returns:
+        The pd.DataFrame of the books
+    """
+
     idx_col_name = '#'
     nan_col_check = 'Title'
-    keep_cols = (
-            '#',
-            'Title',
-            'Series',
-            'Edition',
-            'Year',
-            'Length',
-            'Measure',
-            'Barcode',
-            'ISBN',
-            'Type',
-            'Publisher',
-            'Authors',
-            'Author',
-            'Box',
-            'Added',
-            'Updated',
-            'Weight_g',
-            )
 
-    df = load_df(
+    df = load_sheet(
             workbook=workbook,
             sheet=sheet,
-            last_col_name=last_col_name,
-            keep_cols=keep_cols,
             nan_col_check=nan_col_check,
-            idx_col_name=idx_col_name)
+            idx_col_name=idx_col_name,
+            )
 
     mapping = {
             'Title': 'title',
@@ -302,59 +544,65 @@ def load_books(workbook=None, sheet='Books', last_col_name='d'):
             'Type': 'format',
             'Publisher': 'publisher',
             'Authors': 'authors',
-            'w': 'width',
-            'h': 'height',
-            'd': 'depth',
-            'Weight_g': 'weight',
+            'w': ('width_mm', Decimal, inch_to_mm, round, str),
+            'h': ('height_mm', Decimal, inch_to_mm, round, str),
+            'd': ('depth_mm', Decimal, inch_to_mm, round, str),
+            'Weight_g': ('weight_g', Decimal, round, str),
             'Added': 'added_on',
             'Updated': 'updated_on',
         }
 
-    # Rename the first Author column to Authors
-    author_idx = df.columns.to_list().index('Authors')
+    def to_csv_line(values: list[str]) -> str:
+        if not values:
+            return ''
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator='', quoting=csv.QUOTE_NONNUMERIC)
+        writer.writerow(values)
+        return buf.getvalue().strip()
 
-    # Can't use a simple .tolist(), since we need to exclude nan and blanks
-    df['Authors'] = df.filter(regex = '^Author').apply( lambda row: [str(x).replace('\r', '').replace('\n', '').strip() for x in row if pd.notna(x) and x.strip() != ''], axis=1)
+    df['Authors'] = (
+            df.filter(regex = '^Author$')
+            .apply(
+                lambda row: to_csv_line([
+                    (str(x)
+                        .strip()
+                        .replace('\r', '')
+                        .replace('\n', '')
+                    )
+                    for x in row
+                    if pd.notna(x)
+                        and str(x).strip() != ''
+                ]),
+            axis=1
+            )
+        )
 
     # Drop the singular Author columns, since we have our list now in Authors
     df = df.drop(columns = df.filter(regex = '^Author$').columns)
-    
-    STORE_STAGING(df, sheet=sheet, user=1, orm=Base.classes.stg_books, mapping=mapping)
+
+    df = map_columns(df, mapping=mapping)
+
+    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_books)
 
     return df
 
-#@showit
-def load_games(workbook=None, sheet='Games', last_col_name='Added'):
+@logit(level=logging.DEBUG)
+def load_games(
+        workbook: dict[str, pd.DataFrame] = None,
+        sheet: str = 'Games',
+        ) -> pd.DataFrame:
+    """Load games data from excel
+
+    Args:
+        workbook: Dict of the excel workbook
+        sheet: The sheet name we want to load
+
+    Returns:
+        The pd.DataFrame of the games
+    """
+
     idx_col_name = '#'
     nan_col_check = 'Title'
-    keep_cols = (
-            '#',
-            'Type',
-            'Title',
-            'Sort Title',
-            'Part #',
-            'Publisher',
-            'Series',
-            'Players',
-            'Barcode',
-            'ISBN',
-            'Serial #',
-            'Edition',
-            'Box',
-            'Rating',
-            'Min',
-            'Max',
-            'W',
-            'H',
-            'D',
-            'Weight_oz',
-            'Rack',
-            'Shelf',
-            'Qty.',
-            'Updated',
-            'Added',
-            'Weight_g',
-            )
 
     mapping = {
             'Type': 'game_type',
@@ -372,48 +620,43 @@ def load_games(workbook=None, sheet='Games', last_col_name='Added'):
             'Rating': 'age_rating',
             'Min': 'minimum_time',
             'Max': 'maximum_time',
-            'W': 'width',
-            'H': 'height',
-            'D': 'depth',
-            'Weight_g': 'weight',
+            'W': ('width_mm', Decimal, inch_to_mm, round, str),
+            'H': ('height_mm', Decimal, inch_to_mm, round, str),
+            'D': ('depth_mm', Decimal, inch_to_mm, round, str),
+            'Weight_g': ('weight_g', Decimal, round, str),
             'Added': 'added_on',
             'Updated': 'updated_on',
         }
 
-    df = load_df(
+    df = load_sheet(
             workbook=workbook,
             sheet=sheet,
-            last_col_name=last_col_name,
-            keep_cols=keep_cols,
             nan_col_check=nan_col_check,
-            idx_col_name=idx_col_name)
+            idx_col_name=idx_col_name,
+            )
 
-    STORE_STAGING(df, sheet=sheet, user=1, orm=Base.classes.stg_games, mapping=mapping)
+    df = map_columns(df, mapping=mapping)
+    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_games)
 
     return df
 
-#@showit
-def load_movies(workbook=None, sheet='Movies', last_col_name='Updated'):
+@logit(level=logging.DEBUG)
+def load_movies(
+        workbook: dict[str, pd.DataFrame] = None,
+        sheet: str = 'Movies',
+        ) -> pd.DataFrame:
+    """Load movies data from excel
+
+    Args:
+        workbook: Dict of the excel workbook
+        sheet: The sheet name we want to load
+
+    Returns:
+        The pd.DataFrame of the movies
+    """
+
     idx_col_name = '#'
     nan_col_check = 'Title'
-    keep_cols = ('#',
-                 'Media',
-                 'Title',
-                 'Sort Title',
-                 'Rating',
-                 'Barcode',
-                 'ISBN',
-                 'Time',
-                 'Year',
-                 'Discs',
-                 'Format',
-                 'Edition',
-                 'Private',
-                 'Set',
-                 'Box',
-                 'Added',
-                 'Updated',
-                 )
 
     mapping = {
             'Media': 'media_format',
@@ -433,34 +676,35 @@ def load_movies(workbook=None, sheet='Movies', last_col_name='Updated'):
             'Updated': 'updated_on',
         }
 
-    df = load_df(
+    df = load_sheet(
             workbook=workbook,
             sheet=sheet,
-            last_col_name=last_col_name,
-            keep_cols=keep_cols,
             nan_col_check=nan_col_check,
-            idx_col_name=idx_col_name)
+            idx_col_name=idx_col_name,
+            )
+    df = map_columns(df, mapping=mapping)
 
-    STORE_STAGING(df, sheet=sheet, user=1, orm=Base.classes.stg_movies, mapping=mapping)
+    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_movies)
 
     return df
 
-#@showit
-def load_music(workbook=None, sheet='Music', last_col_name='Updated'):
+@logit(level=logging.DEBUG)
+def load_music(
+        workbook: dict[str, pd.DataFrame] = None,
+        sheet: str = 'Music',
+        ) -> pd.DataFrame:
+    """Load music data from excel
+
+    Args:
+        workbook: Dict of the excel workbook
+        sheet: The sheet name we want to load
+
+    Returns:
+        The pd.DataFrame of the music
+    """
+
     idx_col_name = '#'
     nan_col_check = 'Album'
-    keep_cols = ('#',
-                 'Media',
-                 'Artist',
-                 'Album',
-                 'Year',
-                 'Edition',
-                 'Discs',
-                 'Barcode',
-                 'Box',
-                 'Added',
-                 'Updated',
-                 )
 
     mapping = {
             'Media': 'media_type',
@@ -475,24 +719,40 @@ def load_music(workbook=None, sheet='Music', last_col_name='Updated'):
             'Updated': 'updated_on',
         }
 
-    df = load_df(
+    df = load_sheet(
             workbook=workbook,
             sheet=sheet,
-            last_col_name=last_col_name,
-            keep_cols=keep_cols,
             nan_col_check=nan_col_check,
-            idx_col_name=idx_col_name)
+            idx_col_name=idx_col_name,
+            )
+    df = map_columns(df, mapping=mapping)
 
-    STORE_STAGING(df, sheet=sheet, user=1, orm=Base.classes.stg_music, mapping=mapping)
+    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_music)
 
     return df
 
 @lru_cache(maxsize=5)
-def get_primary_fqdn():
+def get_primary_fqdn() -> str:
+    """Get the fqdn
+
+    Get the fqdn to mark what host this data came from
+
+    Returns:
+        The FQDN hostname
+    """
+
     return socket.getfqdn(get_primary_ip())
 
 @lru_cache(maxsize=5)
-def get_primary_ip():
+def get_primary_ip() -> str:
+    """Get the host IP address
+
+    Get the host IP address to mark what host this data came from
+
+    Returns:
+        The IP address as a dotted quad string
+    """
+
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         # Doesn't need to be reachable, just triggers the routing interface
@@ -510,7 +770,9 @@ def main():
     pd.set_option('display.max_colwidth', None)
 
     wb = None
-    #wb = pd.read_excel(EXCEL_FILE, sheet_name=None, header=None, index_col=None, dtype=str)
+    wb = pd.read_excel(EXCEL_FILE, sheet_name=None, header=None, index_col=None, dtype=str)
+
+    db_connect()
 
     load_books(wb)
     load_games(wb)
