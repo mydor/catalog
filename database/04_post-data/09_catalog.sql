@@ -5,7 +5,7 @@
 \restrict DisableCodeExecution
 
 -- Dumped from database version 18.4
--- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+2)
+-- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -262,11 +262,35 @@ ALTER TABLE ONLY catalog.screen_format
 
 
 --
+-- Name: work_collection_member work_collection_member_pkey; Type: CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_collection_member
+    ADD CONSTRAINT work_collection_member_pkey PRIMARY KEY (work_collection_id, work_id);
+
+
+--
+-- Name: work_collection work_collection_pkey; Type: CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_collection
+    ADD CONSTRAINT work_collection_pkey PRIMARY KEY (work_collection_id);
+
+
+--
 -- Name: work_credit work_credit_pkey; Type: CONSTRAINT; Schema: catalog; Owner: -
 --
 
 ALTER TABLE ONLY catalog.work_credit
     ADD CONSTRAINT work_credit_pkey PRIMARY KEY (work_id, contributor_id, role_id);
+
+
+--
+-- Name: work_genre work_genre_pkey; Type: CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_genre
+    ADD CONSTRAINT work_genre_pkey PRIMARY KEY (work_id, genre_id);
 
 
 --
@@ -299,6 +323,14 @@ ALTER TABLE ONLY catalog.work_relationship_type
 
 ALTER TABLE ONLY catalog.work_relationship_type
     ADD CONSTRAINT work_relationship_type_relationship_code_key UNIQUE (relationship_code);
+
+
+--
+-- Name: work_tag work_tag_pkey; Type: CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_tag
+    ADD CONSTRAINT work_tag_pkey PRIMARY KEY (work_id, tag_id);
 
 
 --
@@ -653,6 +685,30 @@ ALTER TABLE ONLY catalog.taxonomy_node
 
 
 --
+-- Name: work_collection_member work_collection_member_work_collection_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_collection_member
+    ADD CONSTRAINT work_collection_member_work_collection_id_fkey FOREIGN KEY (work_collection_id) REFERENCES catalog.work_collection(work_collection_id) ON DELETE CASCADE;
+
+
+--
+-- Name: work_collection_member work_collection_member_work_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_collection_member
+    ADD CONSTRAINT work_collection_member_work_id_fkey FOREIGN KEY (work_id) REFERENCES catalog.work(work_id) ON DELETE CASCADE;
+
+
+--
+-- Name: work_collection work_collection_parent_collection_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_collection
+    ADD CONSTRAINT work_collection_parent_collection_id_fkey FOREIGN KEY (parent_collection_id) REFERENCES catalog.work_collection(work_collection_id);
+
+
+--
 -- Name: work_credit work_credit_contributor_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
 --
 
@@ -674,6 +730,22 @@ ALTER TABLE ONLY catalog.work_credit
 
 ALTER TABLE ONLY catalog.work_credit
     ADD CONSTRAINT work_credit_work_id_fkey FOREIGN KEY (work_id) REFERENCES catalog.work(work_id) ON DELETE CASCADE;
+
+
+--
+-- Name: work_genre work_genre_genre_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_genre
+    ADD CONSTRAINT work_genre_genre_id_fkey FOREIGN KEY (genre_id) REFERENCES catalog.genre(genre_id);
+
+
+--
+-- Name: work_genre work_genre_work_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_genre
+    ADD CONSTRAINT work_genre_work_id_fkey FOREIGN KEY (work_id) REFERENCES catalog.work(work_id) ON DELETE CASCADE;
 
 
 --
@@ -706,6 +778,22 @@ ALTER TABLE ONLY catalog.work_relationship
 
 ALTER TABLE ONLY catalog.work
     ADD CONSTRAINT work_series_id_fkey FOREIGN KEY (series_id) REFERENCES catalog.series(series_id);
+
+
+--
+-- Name: work_tag work_tag_tag_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_tag
+    ADD CONSTRAINT work_tag_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES catalog.tag(tag_id);
+
+
+--
+-- Name: work_tag work_tag_work_id_fkey; Type: FK CONSTRAINT; Schema: catalog; Owner: -
+--
+
+ALTER TABLE ONLY catalog.work_tag
+    ADD CONSTRAINT work_tag_work_id_fkey FOREIGN KEY (work_id) REFERENCES catalog.work(work_id) ON DELETE CASCADE;
 
 
 --

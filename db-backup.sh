@@ -6,9 +6,27 @@ CLEAN_BACKUP=false
 _idx=
 _fidx=
 args=()
-no_data=("staging" "users")
-SECTIONS=("pre-data" "data" "post-data")
-declare -A SECTIONS_MAP=()
+SECTIONS=(
+    "pre-data"
+    "data"
+    "post-data"
+)
+declare -A SECTIONS_MAP
+
+KEEP_DATA_FOR_TABLE=(
+    "assets.media_asset_type"
+    "authority.role"
+    "catalog.age_rating"
+    "catalog.identifier_type"
+    "catalog.media_format"
+    "catalog.release_type"
+    "catalog.screen_format"
+    "catalog.work_relationship_type"
+    "catalog.work_type"
+    "inventory.item_condition"
+    "storage.location_type"
+)
+declare -A KEEP_DATA_FOR_TABLE_MAP
 
 while getopts ":hcd:v" opt; do
     case $opt in
@@ -46,6 +64,11 @@ while getopts ":hcd:v" opt; do
     esac
 done
 
+keep_table_data() {
+    [[ -n "${KEEP_DATA_FOR_TABLE_MAP[$1]+set}" ]] || return 1
+    return 0
+}
+
 next_idx() {
 
     if [[ -z "${_idx}" || -n $1 ]]; then
@@ -70,19 +93,11 @@ schemas2args() {
     unset words
 }
 
-in_array() {
-    local target="$1"
-    shift
-    local list=("${@}")
-    
-    printf '%s\n' "${list[@]}" | grep -Fxq "$target" && return 0
-    return 1
-}
-
 log() {
-    $VERBOSE || return
+    $VERBOSE || return 0
 
     printf "$@"
+    return 0
 }
 
 error() {
@@ -101,6 +116,86 @@ abort() {
 
 trap abort INT
 
+filter() {
+    # If not worried about a clean backup
+    #     or not in the data stage
+    # just return the pipe data immediately
+    if ! $CLEAN_BACKUP || [[ "$1" != "data" ]]; then
+        cat
+        return
+    fi
+
+    local data_start_pattern="^COPY[[:space:]]+([^[:space:]]+)[[:space:]]+\\(([^,\\)]+).*[[:space:]]+FROM[[:space:]]+.*;$"
+    #COPY ai.release_embedding (release_embedding_id, release_id, model_name, embedding, generated_at) FROM stdin;
+
+    local data_end_pattern="^\\\.$"
+    local set_pattern="^SELECT pg_catalog.setval\\('([^']+)',[[:space:]]+([[:digit:]]+),[[:space:]]+([^\\)]+)\\);$"
+    #SELECT pg_catalog.setval('staging.stg_music_stg_music_id_seq', 1, false);
+
+    local line
+    local in_data_block=false
+    local table
+    local id_field
+    local id_seq
+    local idx
+    local bool
+    local -A id_seq_fields
+
+    while IFS= read -r line; do
+        # IF we are processing a data block
+        if $in_data_block; then
+            # IF we found the end of data
+            # - clear the table variable
+            # - reset in_data_block to false
+            if [[ "$line" =~ $data_end_pattern ]]; then
+                in_data_block=false
+                table=""
+
+            # ELSE IF we don't need to keep the data
+            # - short the loop to the next line
+            elif ! keep_table_data "$table"; then
+                continue
+            fi
+        fi
+
+        # IF we found the start of a data block
+        # - set in_data_block to true
+        # - save the table name
+        # - get the id_field name
+        # - map the table_id_field to the table
+        if [[ "$line" =~ $data_start_pattern ]]; then
+            in_data_block=true
+            table="${BASH_REMATCH[1]}"
+            id_field="${BASH_REMATCH[2]}"
+            id_seq_fields["${table}_${id_field}_seq"]="$table"
+        fi
+
+        # IF we found a setval statement
+        # - save the id_seq
+        # - save the table, by way of the lookup we created at the data block start
+        # - save the index value
+        # - save to true/false state
+        if [[ "$line" =~ $set_pattern ]]; then
+            id_seq="${BASH_REMATCH[1]}"
+            table="${id_seq_fields["$id_seq"]}"
+            idx="${BASH_REMATCH[2]}"
+            bool="${BASH_REMATCH[3]}"
+
+            # IF the table shouldn't have data
+            #    AND the idx value is not 1
+            #    AND the bool is true
+            # - update the line to set idx to 1 and bool to false
+            if [[ -z "${KEEP_DATA_FOR_TABLE_MAP["$table"]+set}" && "$idx" -gt 1 && "$bool" =~ true ]]; then
+                line=$(sed -E 's/, [[:digit:]]+, true/, 1, false/;' <<<"${line}")
+            fi
+        fi
+
+        printf '%s\n' "$line"
+    done
+
+    return 0
+}
+
 next_idx # Initialize the index counter
 
 # Fetch all user-defined schemas, but don't need public
@@ -115,7 +210,8 @@ SCHEMAS=$(
 
 schemas2args "${SCHEMAS}" "-N"
 
-mkdir -p "${OUT_DIR}" &>/dev/null && log "Created backup directory '$OUT_DIR'\n" || fail "Error creating directory ${OUT_DIR}\n"
+mkdir -vp "${OUT_DIR}" \
+    || fail "Error creating directory ${OUT_DIR}\n"
 
 log "Dumping to ${OUT_DIR}\n"
 
@@ -149,13 +245,16 @@ for section in "${SECTIONS[@]}"; do
     SECTIONS_MAP+=(["${section}"]="${sub_dir}")
 done
 
+# Create the keep_data_in_table map
+for schema_table in "${KEEP_DATA_FOR_TABLE[@]}"; do
+    KEEP_DATA_FOR_TABLE_MAP["${schema_table}"]=1
+done
+
 # Dump the pre-data, data, post-data for each schema
 for SCHEMA in $SCHEMAS; do
     log "SCHEMA %15s > " "'${SCHEMA}'"
 
     for section in "${SECTIONS[@]}"; do
-        { $CLEAN_BACKUP && in_array "${SCHEMA}" "${no_data[@]}" ; } && sargs=('-s') || sargs=()
-    
         sub_dir="${OUT_DIR}/${SECTIONS_MAP["${section}"]}"
     
         pg_dump -h "${DB_HOST}" \
@@ -167,7 +266,8 @@ for SCHEMA in $SCHEMAS; do
                 "${sargs[@]}" \
                 -O \
                 -x \
-                -f "${sub_dir}/${_fidx}_${SCHEMA}.sql" || fail "\n"
+        | filter $section \
+        > "${sub_dir}/${_fidx}_${SCHEMA}.sql" || fail "\n"
 
     done
 
@@ -176,16 +276,3 @@ for SCHEMA in $SCHEMAS; do
     next_idx
 done
 
-unset _idx _fidx
-unset args sargs
-unset OUT_DIR
-unset SCHEMAS
-unset sub_dir
-unset section
-unset SECTIONS
-unset -f abort
-unset -f error
-unset -f in_array
-unset -f log
-unset -f next_idx
-unset -f schemas2args

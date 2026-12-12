@@ -5,7 +5,7 @@
 \restrict DisableCodeExecution
 
 -- Dumped from database version 18.4
--- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+2)
+-- Dumped by pg_dump version 18.7 (Ubuntu 18.7-1.pgdg24.04+5)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -580,6 +580,50 @@ CREATE TABLE catalog.work (
 
 
 --
+-- Name: work_collection; Type: TABLE; Schema: catalog; Owner: -
+--
+
+CREATE TABLE catalog.work_collection (
+    work_collection_id bigint NOT NULL,
+    parent_collection_id bigint,
+    collection_name character varying(500) NOT NULL,
+    description text
+);
+
+
+--
+-- Name: TABLE work_collection; Type: COMMENT; Schema: catalog; Owner: -
+--
+
+COMMENT ON TABLE catalog.work_collection IS 'Groupings of works; I.E. Star Wars Original Trillogy, and Star Wars Skywalker Saga';
+
+
+--
+-- Name: work_collection_member; Type: TABLE; Schema: catalog; Owner: -
+--
+
+CREATE TABLE catalog.work_collection_member (
+    work_collection_id bigint NOT NULL,
+    work_id bigint NOT NULL,
+    sequence_number integer
+);
+
+
+--
+-- Name: work_collection_work_collection_id_seq; Type: SEQUENCE; Schema: catalog; Owner: -
+--
+
+ALTER TABLE catalog.work_collection ALTER COLUMN work_collection_id ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME catalog.work_collection_work_collection_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: work_credit; Type: TABLE; Schema: catalog; Owner: -
 --
 
@@ -593,6 +637,23 @@ CREATE TABLE catalog.work_credit (
 
 
 --
+-- Name: work_genre; Type: TABLE; Schema: catalog; Owner: -
+--
+
+CREATE TABLE catalog.work_genre (
+    work_id bigint NOT NULL,
+    genre_id bigint NOT NULL
+);
+
+
+--
+-- Name: TABLE work_genre; Type: COMMENT; Schema: catalog; Owner: -
+--
+
+COMMENT ON TABLE catalog.work_genre IS 'Genre of the overall work; I.E. The Hobbit as fantasy';
+
+
+--
 -- Name: work_relationship; Type: TABLE; Schema: catalog; Owner: -
 --
 
@@ -602,6 +663,13 @@ CREATE TABLE catalog.work_relationship (
     work_relationship_type_id bigint NOT NULL,
     sequence_number integer
 );
+
+
+--
+-- Name: TABLE work_relationship; Type: COMMENT; Schema: catalog; Owner: -
+--
+
+COMMENT ON TABLE catalog.work_relationship IS 'Identify how one work is related to another; I.E. sequal or prequal';
 
 
 --
@@ -627,6 +695,23 @@ ALTER TABLE catalog.work_relationship_type ALTER COLUMN work_relationship_type_i
     NO MAXVALUE
     CACHE 1
 );
+
+
+--
+-- Name: work_tag; Type: TABLE; Schema: catalog; Owner: -
+--
+
+CREATE TABLE catalog.work_tag (
+    work_id bigint NOT NULL,
+    tag_id bigint NOT NULL
+);
+
+
+--
+-- Name: TABLE work_tag; Type: COMMENT; Schema: catalog; Owner: -
+--
+
+COMMENT ON TABLE catalog.work_tag IS 'Allow tags on works';
 
 
 --
