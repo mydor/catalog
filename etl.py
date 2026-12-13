@@ -20,9 +20,8 @@ from pgvector.sqlalchemy import Vector
 from pprint import pprint
 from sqlalchemy.dialects.postgresql.base import ischema_names
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 from sqlalchemy.ext.automap import automap_base
-from sqlalchemy import create_engine, ForeignKey, String, Integer, BigInteger, MetaData, select, inspect, func
+from sqlalchemy import create_engine, ForeignKey, String, Integer, BigInteger, MetaData, select, inspect, func, URL
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 from typing import Any, overload
 
@@ -31,51 +30,70 @@ logging.basicConfig(level=logging.INFO, force=True)
 
 warnings.filterwarnings('ignore', category=UserWarning, module='openpyxl')
 
-ischema_names['vector'] = Vector
-
-DATABASE_HOST = os.getenv('DB_HOST', default='127.0.0.1')
-DATABASE_NAME = os.getenv('DB_NAME', default='catalog')
-DATABASE_USER = os.getenv('DB_USER', default='user')
-DATABASE_PASS = os.getenv('DB_PASS', default='pass')
 EXCEL_FILE    = os.getenv('EXCEL_FILE', default='/mnt/drobo/Public/Books.xlsm')
-DATABASE_URL  = f'postgresql+psycopg://{DATABASE_USER}:{DATABASE_PASS}@{DATABASE_HOST}/{DATABASE_NAME}'
-SYNC_ENGINE   = create_engine(DATABASE_URL.replace('+asyncpg', ''), echo=False)
 PICKLE_DIR    = 'cache/'
 
 # Using Decimal to avoid floating point issues
 IN2MM_FACTOR  = Decimal('25.4')
 OZ2G_FACTOR   = Decimal('28.349523125')
 
-DB_ENGINE = None
 Base = None
 AppUser = None
 db_session = None
 
+def get_orm(schema_table):
+    """Get the ORM for a schema.table name"""
+
+    return getattr(Base.classes, schema_table)
+
 def db_connect() -> None:
     """Connect to the database"""
 
-    global DB_ENGINE
     global Base
     global AppUser
     global db_session
 
-    DB_ENGINE = create_async_engine(DATABASE_URL,
-                                    pool_size=20,
-                                    max_overflow=20,
-                                    echo=True,
-                                    isolation_level='REPEATABLE READ')
-    ### AsyncSessionLocal = async_sessionmaker(bind=DB_ENGINE, expire_on_commit=False)
+    db_url = URL.create(
+            'postgresql+psycopg',
+            os.getenv('DB_USER', 'postgres'),
+            os.getenv('DB_PASS', ''),
+            os.getenv('DB_HOST', '127.0.0.1'),
+            os.getenv('DB_PORT', '5432'),
+            os.getenv('DB_NAME', 'catalog'),
+            )
+
+    engine = create_engine(
+            db_url,
+            pool_size=20,
+            max_overflow=20,
+            echo=False,
+            isolation_level='REPEATABLE READ',
+            )
+
+    inspector = inspect(engine)
+
+    ischema_names['vector'] = Vector
 
     # Load ORM from the actual schema/tables
-    Base = automap_base()
-    for s in ('ai', 'assets', 'catalog', 'circulation', 'integration', 'inventory', 'staging', 'storage', 'users'):
-        Base.metadata.reflect(bind = SYNC_ENGINE, schema=s)
+    metadata = MetaData()
 
-    Base.prepare()
+    for s in inspector.get_schema_names():
+        metadata.reflect(bind=engine, schema=s)
 
-    AppUser = Base.classes.app_user
+    Base = automap_base(metadata=metadata)
 
-    db_session = Session(SYNC_ENGINE)
+    Base.prepare(
+            classname_for_table=(
+                    lambda base, tablename, table:
+                    f"{table.schema}.{tablename}"
+                    if table.schema
+                    else tablename
+                    )
+            )
+
+    AppUser = get_orm('users.app_user')
+
+    db_session = Session(engine)
 
 @overload
 def logit[**P, R](func: Callable[P, R]) -> Callable[P, R]: ...
@@ -195,9 +213,19 @@ def find_header_row(
 
     Returns:
         The row number the header was found on
+
+    Raises:
+        ValueError if idx_col_name is not found in the first column
     """
-    row = (df.iloc[:, 0] == idx_col_name).idxmax()
-    return row
+    matches = df.iloc[:, 0].eq(idx_col_name)
+
+    if not matches.any():
+        raise ValueError(
+                f"Header marker {idx_col_name!r} not found "
+                'in the first column'
+                )
+
+    return int(matches[matches].index[0])
 
 def normalize_headers(headers: list) -> list:
     """Normalize headers
@@ -352,7 +380,7 @@ def staging_batch(
 
     uri = f'file://{EXCEL_FILE}#{sheet}'
 
-    import_batch = Base.classes.import_batch
+    import_batch = get_orm('staging.import_batch')
 
     statement = select(import_batch).where(import_batch.source_filename == uri)
 
@@ -390,6 +418,19 @@ def row_to_dict(row: pd.Series) -> dict:
     """
     raw = row.copy()
     raw['idx'] = raw.name
+
+    # Any column that starts with _ is to be used as the actual raw data for the column
+    # e.g. _Authors (list) will be used instead of Authors (csv serialized)
+    drop = []
+    for column in raw.index:
+        if not column.startswith('_'):
+            continue
+
+        raw[column[1:]] = raw[column]
+        drop.append(column)
+
+    if drop:
+        raw = raw.drop(index=drop)
 
     return raw.to_dict()
 
@@ -555,34 +596,38 @@ def load_books(
     def to_csv_line(values: list[str]) -> str:
         if not values:
             return ''
+
         buf = io.StringIO()
         writer = csv.writer(buf, lineterminator='', quoting=csv.QUOTE_NONNUMERIC)
         writer.writerow(values)
         return buf.getvalue().strip()
 
-    df['Authors'] = (
+    df['_authors'] = (
             df.filter(regex = '^Author$')
             .apply(
-                lambda row: to_csv_line([
-                    (str(x)
-                        .strip()
-                        .replace('\r', '')
-                        .replace('\n', '')
-                    )
-                    for x in row
-                    if pd.notna(x)
-                        and str(x).strip() != ''
-                ]),
-            axis=1
-            )
+                lambda row: list(
+                        dict.fromkeys(
+                            str(author)
+                                .strip()
+                                .replace('\r', '')
+                                .replace('\n', '')
+                            for author in row
+                            if pd.notna(author)
+                                and str(author).strip() != ''
+                            )
+                    ),
+                axis=1,
+                )
         )
 
+    df['Authors'] = df['_authors'].map(to_csv_line)
+
     # Drop the singular Author columns, since we have our list now in Authors
-    df = df.drop(columns = df.filter(regex = '^Author$').columns)
+    df = df.drop(columns=['Author'])
 
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_books)
+    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_books'))
 
     return df
 
@@ -636,7 +681,7 @@ def load_games(
             )
 
     df = map_columns(df, mapping=mapping)
-    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_games)
+    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_games'))
 
     return df
 
@@ -684,7 +729,7 @@ def load_movies(
             )
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_movies)
+    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_movies'))
 
     return df
 
@@ -727,7 +772,7 @@ def load_music(
             )
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=Base.classes.stg_music)
+    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_music'))
 
     return df
 
