@@ -5,6 +5,9 @@
 *.sql
 !backup/*.sql
 
+# VSCode settings
+.vscode/
+
 # old venv setup
 pyvenv.cfg
 bin/

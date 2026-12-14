@@ -139,11 +139,11 @@ def test_workbook_metadata_is_immutable():
 
     # Act & Assert: verify that attempting to modify the sha256 attribute raises a FrozenInstanceError
     with pytest.raises(FrozenInstanceError):
-        workbook.sha256 = "changed" # pyright: ignore[reportAttributeAccessIssue]
+        workbook.sha256 = "changed"  # pyright: ignore[reportAttributeAccessIssue]
 
     # Act & Assert: verify that attempting to modify the path attribute raises a FrozenInstanceError
     with pytest.raises(FrozenInstanceError):
-        workbook.path = None # pyright: ignore[reportAttributeAccessIssue]
+        workbook.path = None  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # Test that the Workbook class is hashable and can be used as a key in dictionaries or sets

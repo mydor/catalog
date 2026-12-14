@@ -1,2 +1,24 @@
-source .db.env
-source venv/bin/activate
+_venv_act=$(
+    find . -maxdepth 3 \
+        \( -name .git -o -name __pycache__ \) -prune -o \
+        -path "*/bin/activate" -type f -print -quit 2>/dev/null \
+    )
+
+if [[ -n "$_venv_act" ]]; then
+    deactivate &>/dev/null
+
+    find . -maxdepth 1 -type f \( -name '.env' -o -name '.*.env' \) -print \
+        | while IFS= read -r envfile; do
+            echo "Loading environment from '$envfile'"
+            source "${envfile}"
+        done
+    unset envfile
+
+    echo "Starting python venv from '$_venv_act'"
+    source "$_venv_act"
+else
+    echo "Warning: No Python virtual environment found." >&2
+fi
+echo
+
+unset _venv_act
