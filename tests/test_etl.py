@@ -346,12 +346,10 @@ def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
     session.execute.return_value.rowcount = -1
     session.execute.return_value.first.return_value = (1,)
     insert = FakeInsert()
-    orm = SimpleNamespace(
-        __table__=SimpleNamespace(
-            schema="staging",
-            name="stg_books",
-            primary_key=SimpleNamespace(columns=["staging_id"]),
-        )
+    table = SimpleNamespace(
+        schema="staging",
+        description="stg_books",
+        primary_key=["staging_id"],
     )
     monkeypatch.setattr(etl, "db_connect", lambda: None)
     monkeypatch.setattr(etl, "db_session", session)
@@ -361,7 +359,8 @@ def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
         lambda orm: SimpleNamespace(
             column_attrs=[
                 SimpleNamespace(key=name) for name in ("title", "authors", "rating")
-            ]
+            ],
+            local_table=table,
         ),
     )
     monkeypatch.setattr(etl.pg, "insert", lambda orm: insert)
@@ -376,7 +375,7 @@ def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
     )
 
     etl.store_staging(
-        df, orm=orm, batch_id=16 # pyright: ignore[reportArgumentType]  # fmt: skip
+        df, orm=object, batch_id=16 # pyright: ignore[reportArgumentType]  # fmt: skip
     )
 
     assert insert.record == {
@@ -411,12 +410,10 @@ def test_store_staging_does_not_count_conflict_as_insert(monkeypatch, capsys):
     session = Mock()
     session.execute.return_value.rowcount = -1
     session.execute.return_value.first.return_value = None
-    orm = SimpleNamespace(
-        __table__=SimpleNamespace(
-            schema="staging",
-            name="stg_books",
-            primary_key=SimpleNamespace(columns=["staging_id"]),
-        )
+    table = SimpleNamespace(
+        schema="staging",
+        description="stg_books",
+        primary_key=["staging_id"],
     )
     monkeypatch.setattr(etl, "db_connect", lambda: None)
     monkeypatch.setattr(etl, "db_session", session)
@@ -424,13 +421,14 @@ def test_store_staging_does_not_count_conflict_as_insert(monkeypatch, capsys):
         etl.sqlalchemy,
         "inspect",
         lambda orm: SimpleNamespace(
-            column_attrs=[SimpleNamespace(key="title")]
+            column_attrs=[SimpleNamespace(key="title")],
+            local_table=table,
         ),
     )
     monkeypatch.setattr(etl.pg, "insert", lambda orm: FakeInsert())
     df = pd.DataFrame({"title": ["Dune"]}, index=pd.Index([7], name="#"))
 
-    etl.store_staging(df, orm=orm, batch_id=16) # pyright: ignore[reportArgumentType]  # fmt: skip
+    etl.store_staging(df, orm=object, batch_id=16) # pyright: ignore[reportArgumentType]  # fmt: skip
 
     assert "Total rows: 1, Inserted rows: 0" in capsys.readouterr().out
     session.execute.assert_called_once()

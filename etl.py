@@ -341,7 +341,8 @@ def store_staging(
     # Get the columns from the ORM and iterate over the DataFrame rows
     columns = [col.key for col in sqlalchemy.inspect(orm).column_attrs]
 
-    print(f"Storing data in {orm.__table__.schema}.{orm.__table__.name}: ", end="")
+    table = sqlalchemy.inspect(orm).local_table
+    print(f"Storing data in {table.schema}.{table.description}: ", end="")
     total_rows = 0
     inserted_rows = 0
     for row in df.itertuples(index=True, name=None):
@@ -361,7 +362,7 @@ def store_staging(
             pg.insert(orm)
             .values(record)
             .on_conflict_do_nothing()
-            .returning(*orm.__table__.primary_key.columns)
+            .returning(*table.primary_key)
         )
 
         total_rows += 1
