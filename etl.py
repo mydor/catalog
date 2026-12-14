@@ -1,11 +1,11 @@
 #!/usr/bin/env python
 
 import csv
-import hashlib
 import io
 import logging
 import os
 import pandas as pd
+import pickle
 import socket
 import sqlalchemy
 import sqlalchemy.dialects.postgresql as pg
@@ -17,10 +17,12 @@ import warnings
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 from functools import wraps, lru_cache
-from pathlib import Path
 from pgvector.sqlalchemy import Vector
 from pprint import pprint
 from typing import Any, overload, Protocol
+
+import workbook as workbook_module
+
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, force=True)
@@ -51,23 +53,6 @@ class ImportBatchProtocol(Protocol):
     import_completed_at: sqlalchemy.sql.functions.Function | None
 
 
-@lru_cache(maxsize=10)
-def file_sha256(filename: str) -> str:
-    """Return the SHA-256 digest of a file.
-
-    Args:
-        filename: Path to the file.
-
-    Returns:
-        SHA-256 digest as a hexadecimal string.
-
-    Raises:
-        FileNotFoundError: If the specified file does not exist.
-    """
-
-    with Path(filename).open('rb') as fin:
-        return hashlib.file_digest(fin, 'sha256').hexdigest()
-
 def get_orm(schema_table):
     """Get the ORM for a schema.table name
 
@@ -77,6 +62,8 @@ def get_orm(schema_table):
     Returns:
         The SQLAlchemy ORM class for the specified schema.table."""
 
+    db_connect()
+    
     if Base is None:
         raise RuntimeError('Database not connected, call db_connect() first')
 
@@ -95,6 +82,10 @@ def db_connect() -> None:
     global AppUser
     global db_session
 
+    if db_session is not None:
+        return
+    
+    print("Connecting to database...")
     db_url = sqlalchemy.URL.create(
             'postgresql+psycopg',
             os.getenv('DB_USER', 'postgres'),
@@ -136,9 +127,9 @@ def db_connect() -> None:
                     )
             )
 
-    AppUser = get_orm('users.app_user')
-
     db_session = sqlalchemy.orm.sessionmaker(bind=engine)()
+
+    AppUser = get_orm('users.app_user')
 
 @overload
 def logit[**P, R](func: Callable[P, R]) -> Callable[P, R]: ...
@@ -360,18 +351,18 @@ def get_real_dataframe(
     return df
 
 def load_sheet(
-        workbook: dict[str, pd.DataFrame | str],
-        sheet: str,
+        workbook: workbook_module.Workbook,
+        sheet_name: str,
         nan_col_check: str,
         idx_col_name: str = '#',
         ) -> pd.DataFrame:
     """Load the excel sheet as a pd.DataFrame
 
-    Given the pd.read_excel, get a specific sheet
+    Given the Workbook, get a specific sheet
 
     Args:
-        workbook: A dict of the excel workbook from pd.read_excel
-        sheet: The sheet name to load
+        workbook: The workbook object we are processing
+        sheet_name: The sheet name to load
         nan_col_check: The column to check for empty rows
         idx_col_name: The column name of the index column
 
@@ -382,16 +373,16 @@ def load_sheet(
         TypeError: If the specified sheet is not a pd.DataFrame
     """
     print('-'*50)
-    print(f"Loading {sheet}")
+    print(f"Loading {sheet_name}")
 
-    raw_file = f'{PICKLE_DIR}{sheet}-raw.pkl'
+    raw_file = f'{PICKLE_DIR}{sheet_name}-raw.pkl'
     if workbook is not None:
-        df = workbook[sheet]
-        if not isinstance(df, pd.DataFrame):
-            raise TypeError(f'Workbook sheet {sheet!r} is not a pandas DataFrame')
+        sheet_df = workbook.sheet(sheet_name)
+        if not isinstance(sheet_df, pd.DataFrame):
+            raise TypeError(f'Workbook sheet {sheet_name!r} is not a pandas DataFrame')
 
         print(f'Saving RAW to {raw_file}')
-        df.to_pickle(raw_file)
+        sheet_df.to_pickle(raw_file)
     else:
         ### TODO:
         ### if os.path.getmtime(excel) > os.path.getmtime(raw_file):
@@ -399,29 +390,29 @@ def load_sheet(
         ### else
         ###     load raw pickle file
         print(f'Loading RAW from {raw_file}')
-        df = pd.read_pickle(raw_file)
+        sheet_df = pd.read_pickle(raw_file)
 
-    df = get_real_dataframe(
-            df,
+    sheet_df = get_real_dataframe(
+            sheet_df,
             idx_col_name=idx_col_name,
             nan_col_check=nan_col_check,
             )
 
 
-    cleaned_file = f'{PICKLE_DIR}{sheet}.pkl'
+    cleaned_file = f'{PICKLE_DIR}{sheet_name}.pkl'
     print(f'Saving "cleaned" data to {cleaned_file}')
-    df.to_pickle(cleaned_file)
+    sheet_df.to_pickle(cleaned_file)
 
-    return df
+    return sheet_df
 
 def etl_job(
-        sheet: str,
+        sheet_name: str,
         batch_id: int,
         ) -> sqlalchemy.ext.automap.AutomapBase:
     """
 
     Args:
-        sheet: WorkSheet name of the excel workbook we are processing
+        sheet_name: WorkSheet name of the excel workbook we are processing
         batch_id: The batch_id generated for this import batch
 
     Returns:
@@ -431,20 +422,22 @@ def etl_job(
         RuntimeError: If the database session is not connected
     """
 
+    db_connect()
+    
     if db_session is None:
         raise RuntimeError('Database not connected, call db_connect() first')
 
     orm = get_orm('staging.etl_job')
     statement = (sqlalchemy.select(orm)
                  .where(orm.import_batch_id == batch_id)
-                 .where(orm.job_name == sheet)
+                 .where(orm.job_name == sheet_name)
                  )
 
     job = db_session.scalars(statement).first()
     if job is None:
         job = orm(
                 import_batch_id = batch_id,
-                job_name = sheet,
+                job_name = sheet_name,
                 started_at = sqlalchemy.func.now(),
                 status = 'pending',
                 rows_processed = 0,
@@ -464,14 +457,16 @@ def etl_job(
 
 @lru_cache(maxsize=128)
 def staging_batch(
-        sheet: str,
-        user: int,
+        workbook: workbook_module.Workbook,
+        sheet_name: str,
+        user_id: int,
         ) -> ImportBatchProtocol | None:
     """Get the staging batch key from the database
 
     Args:
-        sheet: Sheet name of the excel workbook we are processing
-        user: User id number
+        workbook: The workbook object we are processing
+        sheet_name: Name of the excel sheet we are processing
+        user_id: The user id for this data
 
     Returns:
         sqlalchemy automap of the table row for our batch
@@ -480,30 +475,29 @@ def staging_batch(
         RuntimeError: If the database session is not connected
     """
 
+    db_connect()
+    
     if db_session is None:
         raise RuntimeError('Database not connected, call db_connect() first')
 
-    uri = (
-        Path(EXCEL_FILE).resolve(strict=True).as_uri()
-        + f"#{sheet}"
-    )
-
     orm = get_orm('staging.import_batch')
+    
+    uri = workbook.source_uri(sheet_name)
 
     statement = sqlalchemy.select(orm).where(orm.source_filename == uri)
 
     source_host = get_primary_fqdn()
     source_ip = get_primary_ip()
 
-    print(f"File hash: {file_sha256(EXCEL_FILE)}")
+    print(f"File hash: {workbook.sha256}")
     batch = db_session.scalars(statement).first()
     if batch is None:
         batch = orm(
-                user_id = user,
+                user_id = user_id,
                 source_host = source_host,
                 source_ip = source_ip,
                 source_filename = uri,
-                source_sha256 = file_sha256(EXCEL_FILE),
+                source_sha256 = workbook.sha256,
                 import_started_at = sqlalchemy.func.now()
             )
         db_session.add(batch)
@@ -566,6 +560,8 @@ def store_staging(
         RuntimeError: If the database session is not connected
     """
 
+    db_connect()
+    
     if db_session is None:
         raise RuntimeError('Database not connected, call db_connect() first')
 
@@ -683,14 +679,14 @@ def map_columns(
 
 @logit(level=logging.DEBUG)
 def load_books(
-        workbook: dict[str, pd.DataFrame | str],
-        sheet: str = 'Books',
+        workbook: workbook_module.Workbook,
+        sheet_name: str = 'Books',
         ) -> pd.DataFrame:
     """Load books data from excel
 
     Args:
-        workbook: Dict of the excel workbook
-        sheet: The sheet name we want to load
+        workbook: The workbook object we are processing
+        sheet_name: The sheet name we want to load
 
     Returns:
         The pd.DataFrame of the books
@@ -703,9 +699,9 @@ def load_books(
     idx_col_name = '#'
     nan_col_check = 'Title'
 
-    df = load_sheet(
+    sheet_df = load_sheet(
             workbook=workbook,
-            sheet=sheet,
+            sheet_name=sheet_name,
             nan_col_check=nan_col_check,
             idx_col_name=idx_col_name,
             )
@@ -738,8 +734,8 @@ def load_books(
         writer.writerow(values)
         return buf.getvalue().strip()
 
-    df['_authors'] = (
-            df.filter(regex = '^Author$')
+    sheet_df['_authors'] = (
+            sheet_df.filter(regex = '^Author$')
             .apply(
                 lambda row: list(
                         dict.fromkeys(
@@ -756,36 +752,36 @@ def load_books(
                 )
         )
 
-    df['Authors'] = df['_authors'].map(to_csv_line)
+    sheet_df['Authors'] = sheet_df['_authors'].map(to_csv_line)
 
     # Drop all columns named 'Author', since we have our list now in Authors
-    df = df.drop(columns=df.filter(regex='^Author$').columns)
+    sheet_df = sheet_df.drop(columns=sheet_df.filter(regex='^Author$').columns)
 
-    df = map_columns(df, mapping=mapping)
+    sheet_df = map_columns(sheet_df, mapping=mapping)
 
-    user = 1
-    batch = staging_batch(sheet=sheet, user=user)
+    user_id = 1
+    batch = staging_batch(workbook=workbook, sheet_name=sheet_name, user_id=user_id)
     if batch is None:
-        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+        raise RuntimeError(f"Failed to get staging batch for {sheet_name}")
 
     store_staging(
-            df,
+            sheet_df,
             orm=get_orm('staging.stg_books'),
             batch_id=batch.import_batch_id,
             )
 
-    return df
+    return sheet_df
 
 @logit(level=logging.DEBUG)
 def load_games(
-        workbook: dict[str, pd.DataFrame | str],
-        sheet: str = 'Games',
+        workbook: workbook_module.Workbook,
+        sheet_name: str = 'Games',
         ) -> pd.DataFrame:
     """Load games data from excel
 
     Args:
-        workbook: Dict of the excel workbook
-        sheet: The sheet name we want to load
+        workbook: The workbook object we are processing
+        sheet_name: The sheet name we want to load
 
     Returns:
         The pd.DataFrame of the games
@@ -824,16 +820,16 @@ def load_games(
 
     df = load_sheet(
             workbook=workbook,
-            sheet=sheet,
+            sheet_name=sheet_name,
             nan_col_check=nan_col_check,
             idx_col_name=idx_col_name,
             )
     df = map_columns(df, mapping=mapping)
 
-    user = 1
-    batch = staging_batch(sheet=sheet, user=user)
+    user_id = 1
+    batch = staging_batch(workbook=workbook, sheet_name=sheet_name, user_id=user_id)
     if batch is None:
-        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+        raise RuntimeError(f"Failed to get staging batch for {sheet_name}")
 
     store_staging(
             df,
@@ -845,14 +841,14 @@ def load_games(
 
 @logit(level=logging.DEBUG)
 def load_movies(
-        workbook: dict[str, pd.DataFrame | str],
-        sheet: str = 'Movies',
+        workbook: workbook_module.Workbook,
+        sheet_name: str = 'Movies',
         ) -> pd.DataFrame:
     """Load movies data from excel
 
     Args:
-        workbook: Dict of the excel workbook
-        sheet: The sheet name we want to load
+        workbook: The workbook object we are processing
+        sheet_name: The sheet name we want to load
 
     Returns:
         The pd.DataFrame of the movies
@@ -883,37 +879,37 @@ def load_movies(
             'Updated': 'updated_on',
         }
 
-    df = load_sheet(
+    sheet_df = load_sheet(
             workbook=workbook,
-            sheet=sheet,
+            sheet_name=sheet_name,
             nan_col_check=nan_col_check,
             idx_col_name=idx_col_name,
             )
-    df = map_columns(df, mapping=mapping)
+    sheet_df = map_columns(sheet_df, mapping=mapping)
 
-    user = 1
-    batch = staging_batch(sheet=sheet, user=user)
+    user_id = 1
+    batch = staging_batch(workbook=workbook, sheet_name=sheet_name, user_id=user_id)
     if batch is None:
-        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+        raise RuntimeError(f"Failed to get staging batch for {sheet_name}")
 
     store_staging(
-            df,
+            sheet_df,
             orm=get_orm('staging.stg_movies'),
             batch_id=batch.import_batch_id,
             )
 
-    return df
+    return sheet_df
 
 @logit(level=logging.DEBUG)
 def load_music(
-        workbook: dict[str, pd.DataFrame | str],
-        sheet: str = 'Music',
+        workbook: workbook_module.Workbook,
+        sheet_name: str = 'Music',
         ) -> pd.DataFrame:
     """Load music data from excel
 
     Args:
-        workbook: Dict of the excel workbook
-        sheet: The sheet name we want to load
+        workbook: The workbook object we are processing
+        sheet_name: The sheet name we want to load
 
     Returns:
         The pd.DataFrame of the music
@@ -939,26 +935,26 @@ def load_music(
             'Updated': 'updated_on',
         }
 
-    df = load_sheet(
+    sheet_df = load_sheet(
             workbook=workbook,
-            sheet=sheet,
+            sheet_name=sheet_name,
             nan_col_check=nan_col_check,
             idx_col_name=idx_col_name,
             )
-    df = map_columns(df, mapping=mapping)
+    sheet_df = map_columns(sheet_df, mapping=mapping)
 
-    user = 1
-    batch = staging_batch(sheet=sheet, user=user)
+    user_id = 1
+    batch = staging_batch(workbook=workbook, sheet_name=sheet_name, user_id=user_id)
     if batch is None:
-        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+        raise RuntimeError(f"Failed to get staging batch for {sheet_name}")
 
     store_staging(
-            df,
+            sheet_df,
             orm=get_orm('staging.stg_music'),
             batch_id=batch.import_batch_id,
             )
 
-    return df
+    return sheet_df
 
 @lru_cache(maxsize=5)
 def get_primary_fqdn() -> str:
@@ -998,14 +994,11 @@ def main():
     pd.set_option('display.max_columns', None)
     pd.set_option('display.max_colwidth', None)
 
-    wb: dict[str, pd.DataFrame | str] | None = None
-    wb = {
-        **pd.read_excel(EXCEL_FILE, sheet_name=None, header=None, index_col=None, dtype=str),
-        'file_sha256': file_sha256(EXCEL_FILE),
-    }
-
-    db_connect()
-
+    wb: workbook_module.Workbook = workbook_module.Workbook.read(EXCEL_FILE)
+    
+    with open(f'{PICKLE_DIR}workbook.pkl', 'wb') as f:
+        pickle.dump(wb, f)
+    
     load_books(wb)
     load_games(wb)
     load_movies(wb)
@@ -1013,4 +1006,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
