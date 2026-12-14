@@ -1,6 +1,6 @@
 import hashlib
-from io import BytesIO
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 import pandas as pd
@@ -16,6 +16,7 @@ class Workbook:
         sheets (dict[str, pd.DataFrame]): A dictionary mapping sheet names to their DataFrames.
         sha256 (str): The SHA-256 hash of the file contents.
     """
+
     path: Path
     sheets: dict[str, pd.DataFrame]
     sha256: str
