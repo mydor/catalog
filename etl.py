@@ -1,29 +1,26 @@
-#!/bin/env python
+#!/usr/bin/env python
 
 import csv
+import hashlib
 import io
-import json
 import logging
-import numpy as np
 import os
 import pandas as pd
 import socket
 import sqlalchemy
-import sys
+import sqlalchemy.dialects.postgresql as pg
+import sqlalchemy.ext.automap
+import sqlalchemy.orm
+import sqlalchemy.sql.functions
 import warnings
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from decimal import Decimal
-from functools import wraps, lru_cache, cache
-from hashlib import sha256 as hashfunc
+from functools import wraps, lru_cache
+from pathlib import Path
 from pgvector.sqlalchemy import Vector
 from pprint import pprint
-from sqlalchemy.dialects.postgresql.base import ischema_names
-from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.automap import automap_base
-from sqlalchemy import create_engine, ForeignKey, String, Integer, BigInteger, MetaData, select, inspect, func, URL
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
-from typing import Any, overload
+from typing import Any, overload, Protocol
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, force=True)
@@ -41,8 +38,53 @@ Base = None
 AppUser = None
 db_session = None
 
+class ImportBatchProtocol(Protocol):
+    """Protocol for the staging.import_batch ORM"""
+
+    import_batch_id: int
+    user_id: int
+    source_host: str
+    source_ip: str
+    source_filename: str
+    source_sha256: str
+    import_started_at: sqlalchemy.sql.functions.Function
+    import_completed_at: sqlalchemy.sql.functions.Function | None
+
+
+@lru_cache(maxsize=10)
+def file_sha256(filename: str) -> str:
+    """Return the SHA-256 digest of a file.
+
+    Args:
+        filename: Path to the file.
+
+    Returns:
+        SHA-256 digest as a hexadecimal string.
+
+    Raises:
+        FileNotFoundError: If the specified file does not exist.
+    """
+
+    with Path(filename).open('rb') as fin:
+        return hashlib.file_digest(fin, 'sha256').hexdigest()
+
 def get_orm(schema_table):
-    """Get the ORM for a schema.table name"""
+    """Get the ORM for a schema.table name
+
+    Args:
+        schema_table: A string in the format 'schema.table'
+
+    Returns:
+        The SQLAlchemy ORM class for the specified schema.table."""
+
+    if Base is None:
+        raise RuntimeError('Database not connected, call db_connect() first')
+
+    # We allow schema.table names to be passed in,
+    #   but automap doesn't handle them, so we replace the first '.' with '_'
+    #   to get schema_table to match the automap class name
+    if '.' in schema_table:
+        schema_table = schema_table.replace('.', '_', 1)
 
     return getattr(Base.classes, schema_table)
 
@@ -53,16 +95,16 @@ def db_connect() -> None:
     global AppUser
     global db_session
 
-    db_url = URL.create(
+    db_url = sqlalchemy.URL.create(
             'postgresql+psycopg',
             os.getenv('DB_USER', 'postgres'),
             os.getenv('DB_PASS', ''),
             os.getenv('DB_HOST', '127.0.0.1'),
-            os.getenv('DB_PORT', '5432'),
+            int(os.getenv('DB_PORT', '5432')),
             os.getenv('DB_NAME', 'catalog'),
             )
 
-    engine = create_engine(
+    engine = sqlalchemy.create_engine(
             db_url,
             pool_size=20,
             max_overflow=20,
@@ -70,22 +112,25 @@ def db_connect() -> None:
             isolation_level='REPEATABLE READ',
             )
 
-    inspector = inspect(engine)
+    inspector = sqlalchemy.inspect(engine)
 
-    ischema_names['vector'] = Vector
+    pg.base.ischema_names['vector'] = Vector
 
     # Load ORM from the actual schema/tables
-    metadata = MetaData()
+    metadata = sqlalchemy.MetaData()
 
     for s in inspector.get_schema_names():
         metadata.reflect(bind=engine, schema=s)
 
-    Base = automap_base(metadata=metadata)
+    Base = sqlalchemy.ext.automap.automap_base(metadata=metadata)
 
+    # sqlalchemy automap doesn't handle schema.table names at all,
+    #   so we need to override the classname_for_table function
+    #   to include the schema name in the class name, as schema_table
     Base.prepare(
             classname_for_table=(
                     lambda base, tablename, table:
-                    f"{table.schema}.{tablename}"
+                    f"{table.schema}_{tablename}"
                     if table.schema
                     else tablename
                     )
@@ -93,7 +138,7 @@ def db_connect() -> None:
 
     AppUser = get_orm('users.app_user')
 
-    db_session = Session(engine)
+    db_session = sqlalchemy.orm.sessionmaker(bind=engine)()
 
 @overload
 def logit[**P, R](func: Callable[P, R]) -> Callable[P, R]: ...
@@ -315,9 +360,9 @@ def get_real_dataframe(
     return df
 
 def load_sheet(
-        workbook: dict[str, pd.DataFrame] = None,
-        sheet: str = None,
-        nan_col_check: str = None,
+        workbook: dict[str, pd.DataFrame | str],
+        sheet: str,
+        nan_col_check: str,
         idx_col_name: str = '#',
         ) -> pd.DataFrame:
     """Load the excel sheet as a pd.DataFrame
@@ -332,6 +377,9 @@ def load_sheet(
 
     Returns:
         A pd.DataFrame of the specified excel sheet
+
+    Raises:
+        TypeError: If the specified sheet is not a pd.DataFrame
     """
     print('-'*50)
     print(f"Loading {sheet}")
@@ -339,6 +387,9 @@ def load_sheet(
     raw_file = f'{PICKLE_DIR}{sheet}-raw.pkl'
     if workbook is not None:
         df = workbook[sheet]
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError(f'Workbook sheet {sheet!r} is not a pandas DataFrame')
+
         print(f'Saving RAW to {raw_file}')
         df.to_pickle(raw_file)
     else:
@@ -363,11 +414,59 @@ def load_sheet(
 
     return df
 
+def etl_job(
+        sheet: str,
+        batch_id: int,
+        ) -> sqlalchemy.ext.automap.AutomapBase:
+    """
+
+    Args:
+        sheet: WorkSheet name of the excel workbook we are processing
+        batch_id: The batch_id generated for this import batch
+
+    Returns:
+        sqlalchemy automap of the table row for the etl job
+
+    Raises:
+        RuntimeError: If the database session is not connected
+    """
+
+    if db_session is None:
+        raise RuntimeError('Database not connected, call db_connect() first')
+
+    orm = get_orm('staging.etl_job')
+    statement = (sqlalchemy.select(orm)
+                 .where(orm.import_batch_id == batch_id)
+                 .where(orm.job_name == sheet)
+                 )
+
+    job = db_session.scalars(statement).first()
+    if job is None:
+        job = orm(
+                import_batch_id = batch_id,
+                job_name = sheet,
+                started_at = sqlalchemy.func.now(),
+                status = 'pending',
+                rows_processed = 0,
+                rows_loaded = 0,
+                rows_failed = 0,
+                )
+        db_session.add(job)
+        db_session.commit()
+
+        print(f"Added ETL job id: {job.etl_job_id}")
+
+    else:
+        print(f"Loaded ETL job id: {job.etl_job_id}")
+
+    pprint(job)
+    return job
+
 @lru_cache(maxsize=128)
 def staging_batch(
         sheet: str,
         user: int,
-        ) -> sqlalchemy.ext.automap.AutomapBase:
+        ) -> ImportBatchProtocol | None:
     """Get the staging batch key from the database
 
     Args:
@@ -376,34 +475,48 @@ def staging_batch(
 
     Returns:
         sqlalchemy automap of the table row for our batch
+
+    Raises:
+        RuntimeError: If the database session is not connected
     """
 
-    uri = f'file://{EXCEL_FILE}#{sheet}'
+    if db_session is None:
+        raise RuntimeError('Database not connected, call db_connect() first')
 
-    import_batch = get_orm('staging.import_batch')
+    uri = (
+        Path(EXCEL_FILE).resolve(strict=True).as_uri()
+        + f"#{sheet}"
+    )
 
-    statement = select(import_batch).where(import_batch.source_filename == uri)
+    orm = get_orm('staging.import_batch')
+
+    statement = sqlalchemy.select(orm).where(orm.source_filename == uri)
 
     source_host = get_primary_fqdn()
     source_ip = get_primary_ip()
 
+    print(f"File hash: {file_sha256(EXCEL_FILE)}")
     batch = db_session.scalars(statement).first()
     if batch is None:
-        batch = import_batch(
+        batch = orm(
                 user_id = user,
                 source_host = source_host,
                 source_ip = source_ip,
                 source_filename = uri,
-                import_started_at = func.now()
+                source_sha256 = file_sha256(EXCEL_FILE),
+                import_started_at = sqlalchemy.func.now()
             )
         db_session.add(batch)
-        print('Add batch')
         db_session.commit()
+
+        print(f"Add batch id: {batch.import_batch_id}")
 
     else:
         batch.source_host = source_host
         batch.source_ip = source_ip
-        batch.import_started_at = func.now()
+        batch.import_started_at = sqlalchemy.func.now()
+
+        print(f"Loaded batch id: {batch.import_batch_id}")
 
     return batch
 
@@ -436,9 +549,8 @@ def row_to_dict(row: pd.Series) -> dict:
 
 def store_staging(
         df: pd.DataFrame,
-        sheet: str = None,
-        user: int = None,
-        orm: sqlalchemy.orm.decl_api.DeclarativeMeta = None,
+        orm: sqlalchemy.orm.decl_api.DeclarativeMeta,
+        batch_id: int,
         ) -> None:
     """Store the pd.DataFrame to the staging table
 
@@ -450,28 +562,31 @@ def store_staging(
         user: The user id for this data
         orm: The sqlalchemy.orm to use for the table
 
+    Raises:
+        RuntimeError: If the database session is not connected
     """
 
-    batch = staging_batch(sheet=sheet, user=user)
+    if db_session is None:
+        raise RuntimeError('Database not connected, call db_connect() first')
 
     df = df.astype(object).where(pd.notnull(df), None)
 
-    columns = [col.key for col in inspect(orm).column_attrs]
+    columns = [col.key for col in sqlalchemy.inspect(orm).column_attrs]
     for idx, row in df.iterrows():
         record = {}
 
         for column in columns:
             if column not in row:
                 continue
-            record[column] = getattr(row, column, 'N/A')
+            record[column] = row[column]
 
         record.update({
-                'import_batch_id': batch.import_batch_id,
+                'import_batch_id': batch_id,
                 'source_row_number': row.name,
                 'raw_record': row_to_dict(row)
                 })
 
-        insert_stmt = insert(orm).values(record)
+        insert_stmt = pg.insert(orm).values(record)
         insert_stmt = insert_stmt.on_conflict_do_nothing()
 
         db_session.execute(insert_stmt)
@@ -480,7 +595,7 @@ def store_staging(
 
 def apply_pipeline(
         x: str,
-        functions: [list | tuple],
+        functions: list | tuple,
         ) -> str:
     """Apply a series of functions to the data
 
@@ -501,9 +616,10 @@ def apply_pipeline(
 
     return x
 
+xform_map_type = tuple[str, Callable[..., Any], *tuple[Callable[..., Any], ...]] | list[str | Callable[..., Any]]
 def map_columns(
         df: pd.DataFrame,
-        mapping: dict[str | list | tuple] = None
+        mapping: Mapping[str, str | xform_map_type] | None = None,
         ) -> pd.DataFrame:
     """Map excel columns to staging columns
 
@@ -516,7 +632,15 @@ def map_columns(
 
     Returns:
         Updated pd.DataFrame
+
+    Raises:
+        TypeError: If the mapping is not a dict,
+                or if the mapping values are not a string
+                or a tuple/list with a string as the first element
     """
+
+    if mapping is None:
+        return df
 
     # mapping = {
     #   old_column1: new_column1,
@@ -525,16 +649,24 @@ def map_columns(
     #
     # first will just rename old_column1 to new_column1
     # second will rename old_column2 to new_column2 AND apply the listed functions to the values
-    xform = {}
+    xform: dict[str, list[Callable]] = {}
+    col_map: dict[str, str] = {}
 
     # First handle the column renames
     # And store a list of columns to apply functions to
     for old_name, new_name in mapping.items():
-        if isinstance(new_name, tuple):
-            xform.update({new_name[0]: list(new_name[1:])})
+        if isinstance(new_name, (tuple, list)):
+            if not isinstance(new_name[0], str):
+                raise TypeError(
+                        f"Mapping for {old_name!r} must have a string as the first element"
+                        )
+
+            xform.update({new_name[0]: [f for f in new_name[1:] if callable(f)]})
             new_name = new_name[0]
 
-        df = df.rename(columns={old_name: new_name})
+        col_map.update({old_name: new_name})
+
+    df = df.rename(columns=col_map)
 
     # Apply the functions to the columns
     for column, functions in xform.items():
@@ -551,7 +683,7 @@ def map_columns(
 
 @logit(level=logging.DEBUG)
 def load_books(
-        workbook: dict[str, pd.DataFrame] =None,
+        workbook: dict[str, pd.DataFrame | str],
         sheet: str = 'Books',
         ) -> pd.DataFrame:
     """Load books data from excel
@@ -562,6 +694,10 @@ def load_books(
 
     Returns:
         The pd.DataFrame of the books
+
+    Raises:
+        TypeError: If the specified sheet is not a pd.DataFrame
+        RuntimeError: If the database session is not connected
     """
 
     idx_col_name = '#'
@@ -622,18 +758,27 @@ def load_books(
 
     df['Authors'] = df['_authors'].map(to_csv_line)
 
-    # Drop the singular Author columns, since we have our list now in Authors
-    df = df.drop(columns=['Author'])
+    # Drop all columns named 'Author', since we have our list now in Authors
+    df = df.drop(columns=df.filter(regex='^Author$').columns)
 
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_books'))
+    user = 1
+    batch = staging_batch(sheet=sheet, user=user)
+    if batch is None:
+        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+
+    store_staging(
+            df,
+            orm=get_orm('staging.stg_books'),
+            batch_id=batch.import_batch_id,
+            )
 
     return df
 
 @logit(level=logging.DEBUG)
 def load_games(
-        workbook: dict[str, pd.DataFrame] = None,
+        workbook: dict[str, pd.DataFrame | str],
         sheet: str = 'Games',
         ) -> pd.DataFrame:
     """Load games data from excel
@@ -644,6 +789,10 @@ def load_games(
 
     Returns:
         The pd.DataFrame of the games
+
+    Raises:
+        TypeError: If the specified sheet is not a pd.DataFrame
+        RuntimeError: If the database session is not connected
     """
 
     idx_col_name = '#'
@@ -679,15 +828,24 @@ def load_games(
             nan_col_check=nan_col_check,
             idx_col_name=idx_col_name,
             )
-
     df = map_columns(df, mapping=mapping)
-    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_games'))
+
+    user = 1
+    batch = staging_batch(sheet=sheet, user=user)
+    if batch is None:
+        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+
+    store_staging(
+            df,
+            orm=get_orm('staging.stg_games'),
+            batch_id=batch.import_batch_id,
+            )
 
     return df
 
 @logit(level=logging.DEBUG)
 def load_movies(
-        workbook: dict[str, pd.DataFrame] = None,
+        workbook: dict[str, pd.DataFrame | str],
         sheet: str = 'Movies',
         ) -> pd.DataFrame:
     """Load movies data from excel
@@ -698,6 +856,10 @@ def load_movies(
 
     Returns:
         The pd.DataFrame of the movies
+
+    Raises:
+        TypeError: If the specified sheet is not a pd.DataFrame
+        RuntimeError: If the database session is not connected
     """
 
     idx_col_name = '#'
@@ -729,13 +891,22 @@ def load_movies(
             )
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_movies'))
+    user = 1
+    batch = staging_batch(sheet=sheet, user=user)
+    if batch is None:
+        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+
+    store_staging(
+            df,
+            orm=get_orm('staging.stg_movies'),
+            batch_id=batch.import_batch_id,
+            )
 
     return df
 
 @logit(level=logging.DEBUG)
 def load_music(
-        workbook: dict[str, pd.DataFrame] = None,
+        workbook: dict[str, pd.DataFrame | str],
         sheet: str = 'Music',
         ) -> pd.DataFrame:
     """Load music data from excel
@@ -746,6 +917,10 @@ def load_music(
 
     Returns:
         The pd.DataFrame of the music
+
+    Raises:
+        TypeError: If the specified sheet is not a pd.DataFrame
+        RuntimeError: If the database session is not connected
     """
 
     idx_col_name = '#'
@@ -772,7 +947,16 @@ def load_music(
             )
     df = map_columns(df, mapping=mapping)
 
-    store_staging(df, sheet=sheet, user=1, orm=get_orm('staging.stg_music'))
+    user = 1
+    batch = staging_batch(sheet=sheet, user=user)
+    if batch is None:
+        raise RuntimeError(f"Failed to get staging batch for {sheet}")
+
+    store_staging(
+            df,
+            orm=get_orm('staging.stg_music'),
+            batch_id=batch.import_batch_id,
+            )
 
     return df
 
@@ -814,8 +998,11 @@ def main():
     pd.set_option('display.max_columns', None)
     pd.set_option('display.max_colwidth', None)
 
-    wb = None
-    wb = pd.read_excel(EXCEL_FILE, sheet_name=None, header=None, index_col=None, dtype=str)
+    wb: dict[str, pd.DataFrame | str] | None = None
+    wb = {
+        **pd.read_excel(EXCEL_FILE, sheet_name=None, header=None, index_col=None, dtype=str),
+        'file_sha256': file_sha256(EXCEL_FILE),
+    }
 
     db_connect()
 

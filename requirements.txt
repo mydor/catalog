@@ -2,9 +2,11 @@ asyncpg
 numpy
 openpyxl
 pandas
+pandas-stubs
 pgvector
 psycopg
 psycopg-binary
+pytest
 sqlalchemy
 sqlalchemy[asyncio]
 typing_extensions
