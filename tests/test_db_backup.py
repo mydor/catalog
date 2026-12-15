@@ -118,8 +118,30 @@ def test_filter_dump_lines_preserves_sequences_that_are_not_advanced():
     ) == lines
 
 
+def test_remove_existing_sql_files_recursively_preserves_other_files(tmp_path):
+    root_sql = tmp_path / "old.sql"
+    nested_dir = tmp_path / "archive" / "old-run"
+    nested_sql = nested_dir / "stale-schema.sql"
+    other_file = nested_dir / "notes.txt"
+    nested_dir.mkdir(parents=True)
+    root_sql.write_text("old root dump", encoding="utf-8")
+    nested_sql.write_text("old schema dump", encoding="utf-8")
+    other_file.write_text("keep this", encoding="utf-8")
+
+    db_backup._remove_existing_sql_files(tmp_path)
+
+    assert not root_sql.exists()
+    assert not nested_sql.exists()
+    assert other_file.read_text(encoding="utf-8") == "keep this"
+
+
 def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_path):
     commands: list[list[str]] = []
+    stale_sql = tmp_path / "stale" / "old-schema.sql"
+    stale_sql.parent.mkdir()
+    stale_sql.write_text("previous dump", encoding="utf-8")
+    keep_file = tmp_path / "stale" / "notes.txt"
+    keep_file.write_text("keep this", encoding="utf-8")
 
     def fake_run(command, **kwargs):
         commands.append(command)
@@ -169,6 +191,8 @@ def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_
         "SELECT pg_catalog.setval('staging.stg_books_id_seq', 1, false);\n"
     )
     assert (tmp_path / "04_post-data" / "06_zeta.sql").is_file()
+    assert not stale_sql.exists()
+    assert keep_file.read_text(encoding="utf-8") == "keep this"
 
     roles_command = next(command for command in commands if command[0] == "pg_dumpall")
     assert "--roles-only" in roles_command

@@ -164,6 +164,13 @@ def _run_file_dump(command: Sequence[str]) -> None:
     subprocess.run(command, check=True)
 
 
+def _remove_existing_sql_files(directory: Path) -> None:
+    """Delete SQL files throughout the dedicated backup output directory."""
+    for path in directory.rglob("*.sql"):
+        if path.is_file():
+            path.unlink()
+
+
 def _run_schema_dump(
     command: Sequence[str],
     output_path: Path,
@@ -232,7 +239,12 @@ def create_backup(
     connection_env = os.environ if env is None else env
     destination = Path(output_dir)
     schemas = discover_schemas(connection_env)
-    destination.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        destination.mkdir(parents=True, exist_ok=True)
+        if verbose:
+            print(f"mkdir: created directory '{destination}'")
+
+    _remove_existing_sql_files(destination)
 
     index = 0
 
