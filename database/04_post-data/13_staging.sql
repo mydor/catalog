@@ -100,31 +100,31 @@ CREATE INDEX ix_validation_error_batch ON staging.validation_error USING btree (
 
 
 --
--- Name: stg_books_raw_record_key; Type: INDEX; Schema: staging; Owner: -
+-- Name: stg_books_batch_row; Type: INDEX; Schema: staging; Owner: -
 --
 
-CREATE UNIQUE INDEX stg_books_raw_record_key ON staging.stg_books USING btree (md5((raw_record)::text));
-
-
---
--- Name: stg_games_raw_record_key; Type: INDEX; Schema: staging; Owner: -
---
-
-CREATE UNIQUE INDEX stg_games_raw_record_key ON staging.stg_games USING btree (md5((raw_record)::text));
+CREATE UNIQUE INDEX stg_books_batch_row ON staging.stg_books USING btree (import_batch_id, source_row_number);
 
 
 --
--- Name: stg_movies_raw_record_key; Type: INDEX; Schema: staging; Owner: -
+-- Name: stg_games_batch_row; Type: INDEX; Schema: staging; Owner: -
 --
 
-CREATE UNIQUE INDEX stg_movies_raw_record_key ON staging.stg_movies USING btree (md5((raw_record)::text));
+CREATE UNIQUE INDEX stg_games_batch_row ON staging.stg_games USING btree (import_batch_id, source_row_number);
 
 
 --
--- Name: stg_music_raw_record_key; Type: INDEX; Schema: staging; Owner: -
+-- Name: stg_movies_batch_row; Type: INDEX; Schema: staging; Owner: -
 --
 
-CREATE UNIQUE INDEX stg_music_raw_record_key ON staging.stg_music USING btree (md5((raw_record)::text));
+CREATE UNIQUE INDEX stg_movies_batch_row ON staging.stg_movies USING btree (import_batch_id, source_row_number);
+
+
+--
+-- Name: stg_music_batch_row; Type: INDEX; Schema: staging; Owner: -
+--
+
+CREATE UNIQUE INDEX stg_music_batch_row ON staging.stg_music USING btree (import_batch_id, source_row_number);
 
 
 --
@@ -133,14 +133,6 @@ CREATE UNIQUE INDEX stg_music_raw_record_key ON staging.stg_music USING btree (m
 
 ALTER TABLE ONLY staging.duplicate_candidate
     ADD CONSTRAINT duplicate_candidate_release_id_fkey FOREIGN KEY (release_id) REFERENCES catalog.release(release_id);
-
-
---
--- Name: etl_job etl_job_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.etl_job
-    ADD CONSTRAINT etl_job_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id) ON DELETE CASCADE;
 
 
 --
@@ -181,14 +173,6 @@ ALTER TABLE ONLY staging.stg_movies
 
 ALTER TABLE ONLY staging.stg_music
     ADD CONSTRAINT stg_music_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
-
-
---
--- Name: validation_error validation_error_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.validation_error
-    ADD CONSTRAINT validation_error_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
 
 
 --

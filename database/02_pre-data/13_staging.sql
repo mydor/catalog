@@ -100,6 +100,7 @@ CREATE TABLE staging.import_batch (
     source_host character varying(253),
     source_ip inet,
     source_filename character varying(500),
+    source_sha256 character(64),
     import_started_at timestamp with time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
     import_completed_at timestamp with time zone,
     status character varying(50)

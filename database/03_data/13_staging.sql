@@ -39,7 +39,7 @@ COPY staging.etl_job (etl_job_id, import_batch_id, job_name, started_at, complet
 -- Data for Name: import_batch; Type: TABLE DATA; Schema: staging; Owner: -
 --
 
-COPY staging.import_batch (import_batch_id, user_id, source_host, source_ip, source_filename, import_started_at, import_completed_at, status) FROM stdin;
+COPY staging.import_batch (import_batch_id, user_id, source_host, source_ip, source_filename, source_sha256, import_started_at, import_completed_at, status) FROM stdin;
 \.
 
 
