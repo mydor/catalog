@@ -265,8 +265,9 @@ def _execute_chunk_with_retry(records, orm, table, batch_id, job) -> tuple[int, 
                     f"batch {batch_id}, source # values {conflicts[:10]}"
                 )
 
-            job.rows_processed = int(job.rows_processed or 0) + len(records)
-            job.rows_loaded = int(job.rows_loaded or 0) + inserted
+            if job is not None:
+                job.rows_processed = int(job.rows_processed or 0) + len(records)
+                job.rows_loaded = int(job.rows_loaded or 0) + inserted
             db_session.commit()
             return len(records), inserted
         except ValueError:
