@@ -5,14 +5,13 @@ _venv_act=$(
     )
 
 if [[ -n "$_venv_act" ]]; then
-    deactivate &>/dev/null
+    [[ -n "$_PYENV_VH_VENV" ]] && deactivate
 
-    find . -maxdepth 1 -type f \( -name '.env' -o -name '.*.env' \) -print \
-        | while IFS= read -r envfile; do
-            echo "Loading environment from '$envfile'"
-            source "${envfile}"
-        done
-    unset envfile
+    for envfile in .env .*.env; do
+        [[ -f "$envfile" ]] || continue
+        echo "Loading environment from '$envfile'"
+        source "${envfile}"
+    done
 
     echo "Starting python venv from '$_venv_act'"
     source "$_venv_act"
@@ -21,4 +20,5 @@ else
 fi
 echo
 
+unset envfile
 unset _venv_act
