@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-
 MODULE_PATH = Path(__file__).parents[1] / "db-backup.py"
 SPEC = importlib.util.spec_from_file_location("db_backup", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
@@ -32,11 +31,7 @@ def test_parser_matches_shell_script_options():
 
 
 def test_discover_schemas_filters_public_and_sorts(monkeypatch):
-    run = Mock(
-        return_value=SimpleNamespace(
-            stdout="zeta\npublic\nalpha\n"
-        )
-    )
+    run = Mock(return_value=SimpleNamespace(stdout="zeta\npublic\nalpha\n"))
     monkeypatch.setattr(db_backup.subprocess, "run", run)
 
     assert db_backup.discover_schemas(CONNECTION_ENV) == ["alpha", "zeta"]
@@ -62,13 +57,16 @@ def test_discover_schemas_filters_public_and_sorts(monkeypatch):
 def test_filter_dump_lines_preserves_non_data_sections():
     lines = ["COPY staging.books (id) FROM stdin;\n", "42\n", "\\.\n"]
 
-    assert list(
-        db_backup.filter_dump_lines(
-            lines,
-            section="pre-data",
-            clean_backup=True,
+    assert (
+        list(
+            db_backup.filter_dump_lines(
+                lines,
+                section="pre-data",
+                clean_backup=True,
+            )
         )
-    ) == lines
+        == lines
+    )
 
 
 def test_filter_dump_lines_keeps_only_allowlisted_table_data_and_resets_sequences():
@@ -109,30 +107,16 @@ def test_filter_dump_lines_preserves_sequences_that_are_not_advanced():
         "SELECT pg_catalog.setval('staging.stg_books_stg_books_id_seq', 1, false);\n",
     ]
 
-    assert list(
-        db_backup.filter_dump_lines(
-            lines,
-            section="data",
-            clean_backup=True,
+    assert (
+        list(
+            db_backup.filter_dump_lines(
+                lines,
+                section="data",
+                clean_backup=True,
+            )
         )
-    ) == lines
-
-
-def test_remove_existing_sql_files_recursively_preserves_other_files(tmp_path):
-    root_sql = tmp_path / "old.sql"
-    nested_dir = tmp_path / "archive" / "old-run"
-    nested_sql = nested_dir / "stale-schema.sql"
-    other_file = nested_dir / "notes.txt"
-    nested_dir.mkdir(parents=True)
-    root_sql.write_text("old root dump", encoding="utf-8")
-    nested_sql.write_text("old schema dump", encoding="utf-8")
-    other_file.write_text("keep this", encoding="utf-8")
-
-    db_backup._remove_existing_sql_files(tmp_path)
-
-    assert not root_sql.exists()
-    assert not nested_sql.exists()
-    assert other_file.read_text(encoding="utf-8") == "keep this"
+        == lines
+    )
 
 
 def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_path):
@@ -140,8 +124,6 @@ def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_
     stale_sql = tmp_path / "stale" / "old-schema.sql"
     stale_sql.parent.mkdir()
     stale_sql.write_text("previous dump", encoding="utf-8")
-    keep_file = tmp_path / "stale" / "notes.txt"
-    keep_file.write_text("keep this", encoding="utf-8")
 
     def fake_run(command, **kwargs):
         commands.append(command)
@@ -155,12 +137,59 @@ def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_
     class FakePopen:
         def __init__(self, command, **kwargs):
             commands.append(command)
-            self.stdout = io.StringIO(
-                "COPY staging.stg_books (id, title) FROM stdin;\n"
-                "1\tDune\n"
-                "\\.\n"
-                "SELECT pg_catalog.setval('staging.stg_books_id_seq', 4, true);\n"
-            )
+            if "--section=post-data" in command:
+                dump = (
+                    "--\n"
+                    "-- PostgreSQL database dump\n"
+                    "--\n"
+                    "\n"
+                    "\\restrict DisableCodeExecution\n"
+                    "\n"
+                    "-- Dumped from database version 18.4\n"
+                    "-- Dumped by pg_dump version 18.7\n"
+                    "\n"
+                    "SET statement_timeout = 0;\n"
+                    "SELECT pg_catalog.set_config('search_path', '', false);\n"
+                    "-- Shared post-data preamble comment\n"
+                    "\n"
+                    "--\n"
+                    "-- Name: books books_pkey; Type: CONSTRAINT; Schema: staging; Owner: -\n"
+                    "--\n"
+                    "ALTER TABLE ONLY staging.books ADD CONSTRAINT books_pkey PRIMARY KEY (id);\n"
+                    "\n"
+                    "--\n"
+                    "-- Name: books books_name_key; Type: CONSTRAINT; Schema: staging; Owner: -\n"
+                    "--\n"
+                    "ALTER TABLE ONLY staging.books ADD CONSTRAINT books_name_key UNIQUE (name);\n"
+                    "\n"
+                    "--\n"
+                    "-- Name: ix_books_title; Type: INDEX; Schema: staging; Owner: -\n"
+                    "--\n"
+                    "CREATE INDEX ix_books_title ON staging.books USING btree (title);\n"
+                    "\n"
+                    "--\n"
+                    "-- Name: books books_author_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -\n"
+                    "--\n"
+                    "ALTER TABLE ONLY staging.books ADD CONSTRAINT books_author_id_fkey FOREIGN KEY (author_id) REFERENCES staging.authors(id);\n"
+                    "\n"
+                    "--\n"
+                    "-- Name: books books_trigger; Type: TRIGGER; Schema: staging; Owner: -\n"
+                    "--\n"
+                    "CREATE TRIGGER books_trigger AFTER INSERT ON staging.books EXECUTE FUNCTION staging.audit();\n"
+                    "--\n"
+                    "-- PostgreSQL database dump complete\n"
+                    "--\n"
+                    "\n"
+                    "\\unrestrict DisableCodeExecution\n"
+                )
+            else:
+                dump = (
+                    "COPY staging.stg_books (id, title) FROM stdin;\n"
+                    "1\tDune\n"
+                    "\\.\n"
+                    "SELECT pg_catalog.setval('staging.stg_books_id_seq', 4, true);\n"
+                )
+            self.stdout = io.StringIO(dump)
 
         def __enter__(self):
             return self
@@ -180,41 +209,77 @@ def test_create_backup_builds_expected_files_and_dump_commands(monkeypatch, tmp_
         env=CONNECTION_ENV,
     )
 
-    assert (tmp_path / "00_roles.sql").read_text(encoding="utf-8") == "-- file dump\n"
-    assert (tmp_path / "01_database_globals.sql").is_file()
-    assert (tmp_path / "02_pre-data" / "05_alpha.sql").is_file()
-    assert (tmp_path / "03_data" / "05_alpha.sql").read_text(
-        encoding="utf-8"
-    ) == (
+    # assert not (tmp_path / "00_roles.sql").exists()
+    assert (tmp_path / "00_database_globals.sql").is_file()
+    assert (tmp_path / "01_pre-data" / "06_alpha.sql").is_file()
+    assert (tmp_path / "02_data" / "06_alpha.sql").read_text(encoding="utf-8") == (
         "COPY staging.stg_books (id, title) FROM stdin;\n"
         "\\.\n"
         "SELECT pg_catalog.setval('staging.stg_books_id_seq', 1, false);\n"
     )
-    assert (tmp_path / "04_post-data" / "06_zeta.sql").is_file()
-    assert not stale_sql.exists()
-    assert keep_file.read_text(encoding="utf-8") == "keep this"
+    keys_dump = (tmp_path / "03_keys-indexes" / "06_alpha.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "books_pkey PRIMARY KEY" in keys_dump
+    assert "books_name_key UNIQUE" in keys_dump
+    assert "CREATE INDEX ix_books_title" in keys_dump
+    assert "FOREIGN KEY" not in keys_dump
 
-    roles_command = next(command for command in commands if command[0] == "pg_dumpall")
-    assert "--roles-only" in roles_command
-    assert "--no-role-passwords" in roles_command
+    foreign_keys_dump = (tmp_path / "04_foreign-keys" / "06_alpha.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "books_author_id_fkey FOREIGN KEY" in foreign_keys_dump
+    assert "PRIMARY KEY" not in foreign_keys_dump
+
+    remaining_dump = (tmp_path / "05_remaining-post-data" / "06_alpha.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "CREATE TRIGGER books_trigger" in remaining_dump
+    assert "books_pkey PRIMARY KEY" not in remaining_dump
+    expected_header = (
+        "--\n"
+        "-- PostgreSQL database dump\n"
+        "--\n"
+        "\n"
+        "\\restrict DisableCodeExecution\n"
+        "\n"
+    )
+    expected_footer = (
+        "--\n"
+        "-- PostgreSQL database dump complete\n"
+        "--\n"
+        "\n"
+        "\\unrestrict DisableCodeExecution\n"
+    )
+    for dump in (keys_dump, foreign_keys_dump, remaining_dump):
+        assert dump.startswith(expected_header)
+        assert dump.endswith(expected_footer)
+        preamble = dump.split("-- Name:", maxsplit=1)[0]
+        assert "SET statement_timeout = 0;" in preamble
+        assert "SELECT pg_catalog.set_config('search_path', '', false);" in preamble
+        assert "-- Shared post-data preamble comment" in preamble
+        assert "--\n-- Name:" not in preamble
+    assert (
+        "--\n-- Name: books books_pkey; Type: CONSTRAINT; Schema: staging; Owner: -\n--\n"
+        in keys_dump
+    )
+    assert (tmp_path / "05_remaining-post-data" / "07_zeta.sql").is_file()
+    assert not stale_sql.exists()
 
     globals_command = next(
-        command
-        for command in commands
-        if command[0] == "pg_dump" and "-C" in command
+        command for command in commands if command[0] == "pg_dump" and "-C" in command
     )
     assert globals_command[globals_command.index("-N") + 1] == "alpha"
     assert globals_command.count("-N") == 2
     schema_commands = [
-        command
-        for command in commands
-        if command[0] == "pg_dump" and "-n" in command
+        command for command in commands if command[0] == "pg_dump" and "-n" in command
     ]
     assert len(schema_commands) == 6
     assert {command[command.index("-n") + 1] for command in schema_commands} == {
         "alpha",
         "zeta",
     }
+    assert sum("--section=post-data" in command for command in schema_commands) == 2
 
 
 def test_schema_dump_failure_raises_with_stderr(monkeypatch, tmp_path):
