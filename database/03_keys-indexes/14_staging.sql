@@ -86,6 +86,13 @@ ALTER TABLE ONLY staging.validation_error
 
 
 --
+-- Name: etl_job_batch_job_key; Type: INDEX; Schema: staging; Owner: -
+--
+
+CREATE UNIQUE INDEX etl_job_batch_job_key ON staging.etl_job USING btree (import_batch_id, job_name);
+
+
+--
 -- Name: ix_duplicate_candidate_release; Type: INDEX; Schema: staging; Owner: -
 --
 
@@ -125,54 +132,6 @@ CREATE UNIQUE INDEX stg_movies_batch_row ON staging.stg_movies USING btree (impo
 --
 
 CREATE UNIQUE INDEX stg_music_batch_row ON staging.stg_music USING btree (import_batch_id, source_row_number);
-
-
---
--- Name: duplicate_candidate duplicate_candidate_release_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.duplicate_candidate
-    ADD CONSTRAINT duplicate_candidate_release_id_fkey FOREIGN KEY (release_id) REFERENCES catalog.release(release_id);
-
-
---
--- Name: import_batch import_batch_user_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.import_batch
-    ADD CONSTRAINT import_batch_user_id_fkey FOREIGN KEY (user_id) REFERENCES users.app_user(user_id);
-
-
---
--- Name: stg_books stg_books_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.stg_books
-    ADD CONSTRAINT stg_books_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
-
-
---
--- Name: stg_games stg_games_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.stg_games
-    ADD CONSTRAINT stg_games_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
-
-
---
--- Name: stg_movies stg_movies_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.stg_movies
-    ADD CONSTRAINT stg_movies_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
-
-
---
--- Name: stg_music stg_music_import_batch_id_fkey; Type: FK CONSTRAINT; Schema: staging; Owner: -
---
-
-ALTER TABLE ONLY staging.stg_music
-    ADD CONSTRAINT stg_music_import_batch_id_fkey FOREIGN KEY (import_batch_id) REFERENCES staging.import_batch(import_batch_id);
 
 
 --

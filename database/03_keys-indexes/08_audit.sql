@@ -67,22 +67,6 @@ CREATE INDEX ix_user_activity_user ON audit.user_activity USING btree (user_id);
 
 
 --
--- Name: audit_log audit_log_changed_by_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: -
---
-
-ALTER TABLE ONLY audit.audit_log
-    ADD CONSTRAINT audit_log_changed_by_fkey FOREIGN KEY (changed_by) REFERENCES users.app_user(user_id);
-
-
---
--- Name: user_activity user_activity_user_id_fkey; Type: FK CONSTRAINT; Schema: audit; Owner: -
---
-
-ALTER TABLE ONLY audit.user_activity
-    ADD CONSTRAINT user_activity_user_id_fkey FOREIGN KEY (user_id) REFERENCES users.app_user(user_id) ON DELETE CASCADE;
-
-
---
 -- PostgreSQL database dump complete
 --
 

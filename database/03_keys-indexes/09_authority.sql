@@ -98,30 +98,6 @@ CREATE UNIQUE INDEX uq_person_normalized_name ON authority.person USING btree (n
 
 
 --
--- Name: alias alias_contributor_id_fkey; Type: FK CONSTRAINT; Schema: authority; Owner: -
---
-
-ALTER TABLE ONLY authority.alias
-    ADD CONSTRAINT alias_contributor_id_fkey FOREIGN KEY (contributor_id) REFERENCES authority.contributor(contributor_id) ON DELETE CASCADE;
-
-
---
--- Name: contributor contributor_organization_id_fkey; Type: FK CONSTRAINT; Schema: authority; Owner: -
---
-
-ALTER TABLE ONLY authority.contributor
-    ADD CONSTRAINT contributor_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES authority.organization(organization_id);
-
-
---
--- Name: contributor contributor_person_id_fkey; Type: FK CONSTRAINT; Schema: authority; Owner: -
---
-
-ALTER TABLE ONLY authority.contributor
-    ADD CONSTRAINT contributor_person_id_fkey FOREIGN KEY (person_id) REFERENCES authority.person(person_id);
-
-
---
 -- PostgreSQL database dump complete
 --
 
