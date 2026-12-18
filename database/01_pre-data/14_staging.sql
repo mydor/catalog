@@ -67,6 +67,7 @@ CREATE TABLE staging.etl_job (
     etl_job_id bigint NOT NULL,
     import_batch_id bigint,
     job_name character varying(255),
+    phase character varying(50),
     started_at timestamp with time zone,
     completed_at timestamp with time zone,
     status character varying(50),
