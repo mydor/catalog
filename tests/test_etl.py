@@ -398,7 +398,11 @@ def install_fake_staging_insert(monkeypatch):
     return insert, table
 
 
-def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
+def test_store_staging_logs_total_worksheet_rows_without_changing_job_counts(
+    monkeypatch,
+    caplog,
+):
+    caplog.set_level(logging.INFO, logger=etl.logger.name)
     session = Mock()
     session.execute.side_effect = [
         SimpleNamespace(all=lambda: [(1,)]),
@@ -416,11 +420,14 @@ def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
         },
         index=pd.Index([7], name="#"),
     )
+    job = SimpleNamespace(rows_processed=0, rows_loaded=0)
 
     result = etl.store_staging(
         df,
         orm=object, # pyright: ignore[reportArgumentType]  # fmt: skip
         batch_id=16,
+        job=job,
+        worksheet_rows_examined=3,
     )
 
     assert insert.records == [
@@ -447,8 +454,11 @@ def test_store_staging_converts_nulls_and_executes_insert(monkeypatch):
     assert insert.returning_columns
     assert session.execute.call_args_list[0].args == (insert,)
     assert result == (1, 1)
+    assert job.rows_processed == 1
+    assert job.rows_loaded == 1
     assert session.execute.call_count == 2
     session.commit.assert_called_once_with()
+    assert "Staging complete: examined=3 inserted=1" in caplog.text
 
 
 def test_store_staging_does_not_count_conflict_as_insert(monkeypatch):
@@ -705,6 +715,7 @@ def test_load_sheet_prepares_and_stores_sheet(monkeypatch, tmp_path):
     assert store.call_args.kwargs["orm"] is orm
     assert store.call_args.kwargs["batch_id"] == 19
     assert store.call_args.kwargs["job"] is job
+    assert store.call_args.kwargs["worksheet_rows_examined"] == 3
     assert job.status == "completed"
     assert session.commit.call_count == 2
 

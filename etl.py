@@ -529,6 +529,7 @@ def store_staging(
     *,
     job=None,
     chunk_size: int = CHUNK_SIZE,
+    worksheet_rows_examined: int | None = None,
 ) -> tuple[int, int]:
     """Store staging rows in bounded, retryable chunks.
 
@@ -541,6 +542,8 @@ def store_staging(
         batch_id: Import batch ID associated with the rows.
         job: Worksheet job whose counters should be updated, or ``None``.
         chunk_size: Maximum number of records committed in one transaction.
+        worksheet_rows_examined: Full worksheet row count for completion
+            logging; defaults to the number of rows passed for staging.
 
     Returns:
         A pair of ``(rows_examined, rows_inserted)`` totals.
@@ -617,7 +620,11 @@ def store_staging(
 
     logger.info(
         "Staging complete: examined=%s inserted=%s",
-        examined,
+        (
+            examined
+            if worksheet_rows_examined is None
+            else worksheet_rows_examined
+        ),
         inserted,
     )
 
@@ -737,6 +744,7 @@ def load_sheet(
             return
 
     df = prepare_sheet(workbook, sheet_name, pickle_dir=PICKLE_DIR)
+    worksheet_rows_examined = len(df)
     source_uri = workbook.path.resolve(strict=True).as_uri()
     previous_updates = _load_previous_updated_on(sheet_name, source_uri)
     df = _filter_new_or_updated_rows(df, previous_updates)
@@ -786,6 +794,7 @@ def load_sheet(
             orm=get_orm(f"staging.stg_{sheet_name.lower()}"),
             batch_id=batch_id_value,
             job=job,
+            worksheet_rows_examined=worksheet_rows_examined,
         )
 
         previous_job_status = committed_job_status
