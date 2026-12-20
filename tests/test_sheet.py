@@ -189,6 +189,51 @@ def test_prepare_non_book_sheet_without_custom_transform(tmp_path):
     assert result.loc["1", "title"] == "Chess"
 
 
+@pytest.mark.parametrize(
+    ("sheet_name", "identity_header", "identity", "media_column", "list_column"),
+    [
+        ("Movies", "Title", "A Film", "media_format", "_media_format"),
+        ("Music", "Album", "An Album", "media_type", "_media_type"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("media_value", "expected_formats"),
+    [
+        ("", []),
+        ("DVD", ["DVD"]),
+        ("DVD/BLURAY", ["DVD", "BLURAY"]),
+    ],
+)
+def test_prepare_sheets_parse_media_lists(
+    tmp_path,
+    sheet_name,
+    identity_header,
+    identity,
+    media_column,
+    list_column,
+    media_value,
+    expected_formats,
+):
+    raw = pd.DataFrame(
+        [
+            ["#", identity_header, "Media"],
+            ["1", identity, media_value],
+        ]
+    )
+    workbook = Workbook(
+        path=tmp_path / f"{sheet_name.lower()}.xlsx",
+        sheets={sheet_name: raw},
+        sha256="digest",
+    )
+
+    result = prepare_sheet(workbook, sheet_name, pickle_dir=tmp_path)
+
+    assert result.loc["1", list_column] == expected_formats
+    assert result.loc["1", media_column] == (
+        "" if not expected_formats else ",".join(f'"{item}"' for item in expected_formats)
+    )
+
+
 def test_prepare_sheet_rejects_unknown_sheet(tmp_path):
     workbook = Workbook(path=Path("unused.xlsx"), sheets={}, sha256="digest")
 
