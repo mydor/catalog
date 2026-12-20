@@ -255,21 +255,21 @@ def map_columns(
     return mapped
 
 
-def _unique_authors(values: Sequence[Any]) -> list[str]:
-    """Return unique, cleaned author strings in their original order."""
-    cleaned_authors = (
+def _unique_values(values: Sequence[Any]) -> list[str]:
+    """Return unique, cleaned value strings in their original order."""
+    cleaned_values = (
         str(value).strip().replace("\r", "").replace("\n", "")
         for value in values
         if pd.notna(value)
     )
 
     # Note: Using dict.fromkeys (python 3.7+) to preserve order while removing duplicates
-    return list(dict.fromkeys(author for author in cleaned_authors if author))
+    return list(dict.fromkeys(value for value in cleaned_values if value))
 
 
-def _authors_to_csv_line(authors: Sequence[str]) -> str:
-    """Serialize authors as a CSV line, quoting their string values."""
-    if not authors:
+def _to_csv_line(values: Sequence[str]) -> str:
+    """Serialize a multivalue list as a CSV line, quoting their string values."""
+    if not values:
         return ""
     buffer = io.StringIO()
     writer = csv.writer(
@@ -277,9 +277,29 @@ def _authors_to_csv_line(authors: Sequence[str]) -> str:
         lineterminator="",
         quoting=csv.QUOTE_NONNUMERIC,
     )
-    writer.writerow(authors)
+    writer.writerow(values)
 
     return buffer.getvalue().strip()
+
+
+def _prepare_media_format(df: pd.DataFrame) -> pd.DataFrame:
+    """Split media types on '/' and unique values"""
+    media_columns = df.filter(regex=r"^Media$")
+    if media_columns.shape[1]:
+        media = media_columns["Media"].str.split("/").map(_unique_values)
+
+    else:
+        media = pd.Series(
+            [[] for _ in range(len(df))],
+            index=df.index,
+            dtype=object,
+        )
+
+    prepared = df.copy()
+    prepared["_media"] = media
+    prepared["Media"] = media.map(_to_csv_line)
+
+    return prepared
 
 
 def _prepare_book_authors(df: pd.DataFrame) -> pd.DataFrame:
@@ -287,7 +307,7 @@ def _prepare_book_authors(df: pd.DataFrame) -> pd.DataFrame:
     author_columns = df.filter(regex=r"^Author$")
     if author_columns.shape[1]:
         authors = author_columns.apply(
-            lambda row: _unique_authors(row.tolist()),
+            lambda row: _unique_values(row.tolist()),
             axis=1,
         )
 
@@ -300,7 +320,7 @@ def _prepare_book_authors(df: pd.DataFrame) -> pd.DataFrame:
 
     prepared = df.copy()
     prepared["_authors"] = authors
-    prepared["Authors"] = authors.map(_authors_to_csv_line)
+    prepared["Authors"] = authors.map(_to_csv_line)
 
     return prepared.drop(columns=author_columns.columns)
 
@@ -358,6 +378,7 @@ SHEET_SPECS: Mapping[str, SheetSpec] = {
         nan_col_check="Title",
         column_mapping={
             "Media": "media_format",
+            "_media": "_media_format",
             "Title": "title",
             "Sort_Title": "sort_title",
             "Rating": "age_rating",
@@ -373,11 +394,13 @@ SHEET_SPECS: Mapping[str, SheetSpec] = {
             "Added": "added_on",
             "Updated": "updated_on",
         },
+        transform=_prepare_media_format,
     ),
     "Music": SheetSpec(
         nan_col_check="Album",
         column_mapping={
-            "Media": "media_type",
+            "Media": "media_format",
+            "_media": "_media_format",
             "Artist": "artist",
             "Album": "album_title",
             "Year": "release_year",
@@ -388,6 +411,7 @@ SHEET_SPECS: Mapping[str, SheetSpec] = {
             "Added": "added_on",
             "Updated": "updated_on",
         },
+        transform=_prepare_media_format,
     ),
 }
 
@@ -428,4 +452,6 @@ def prepare_sheet(
     if spec.transform is not None:
         df = spec.transform(df)
 
-    return map_columns(df, spec.column_mapping)
+    df = map_columns(df, spec.column_mapping)
+
+    return df

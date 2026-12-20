@@ -86,10 +86,10 @@ ALTER TABLE ONLY staging.validation_error
 
 
 --
--- Name: etl_job_batch_job_key; Type: INDEX; Schema: staging; Owner: -
+-- Name: etl_job_batch_job_phase_key; Type: INDEX; Schema: staging; Owner: -
 --
 
-CREATE UNIQUE INDEX etl_job_batch_job_key ON staging.etl_job USING btree (import_batch_id, job_name);
+CREATE UNIQUE INDEX etl_job_batch_job_phase_key ON staging.etl_job USING btree (import_batch_id, job_name, phase);
 
 
 --

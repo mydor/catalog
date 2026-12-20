@@ -117,39 +117,40 @@ COPY catalog.media_format (media_format_id, media_category, format_code, format_
 3	MOVIE	LASERDISC	Laser Disc	\N
 4	MOVIE	DVD	DVD Disc	\N
 5	MOVIE	BLURAY	BluRay Disc	\N
-6	MOVIE	UHD_4K	4K Ultra High Definition	\N
-7	MUSIC	8TRACK	8 Track Tape	\N
-8	MUSIC	VINYL LP	Vinyl 12 Long Play 33 1/3RPM	\N
-9	MUSIC	VINYL EP	Vinyl 10 Extended Play 45RPM	\N
-10	MUSIC	VINYL SP	Vinyl 7 Standard Play 45RPM	\N
-11	MUSIC	CASSETTE	Cassette Tape	\N
-12	MUSIC	CD	Compact Disc	\N
-13	MUSIC	SACD	Super Audio Compact Disc	\N
-14	MUSIC	DVD-AUDIO	DVD Audio Disc	\N
-15	MUSIC	BLUSPEC-CD	Blu-spec Compact Disc	\N
-16	BOOK	HARDCOVER	Hardcover Book	\N
-17	BOOK	PAPERBACK	Paperback Book	\N
-18	BOOK	AUDIOBOOK-CD	Compact Disc Audio Book	\N
-19	GAME	CARTRIDGE	Game Cartridge	\N
-20	GAME	DISC	Game Disc (CD/DVD/BluRay)	\N
-21	GAME	TABLETOP	TableTop Game (Board/Dice/Card/Etc)	\N
-22	GAME	EXPAN	Game Expansion	\N
-23	GAME	PC	PC Game	\N
-24	GAME	XBOX	Xbox Game	\N
-25	GAME	XBOX360	Xbox 360 Game	\N
-26	GAME	XBOXONE	Xbox One Game	\N
-27	GAME	SWITCH	Nintendo Switch Game	\N
-28	GAME	SWITCH2	Nintendo Switch 2 Game	\N
-29	GAME	WII	Nintendo WII Game	\N
-30	GAME	NDS	Nintendo DS Game	\N
-31	GAME	NGC	Nintendo Game Cube Game	\N
-32	GAME	GBA	Nintendo Game Boy Advanced Game	\N
-33	GAME	PSP	Play Station Portable Game	\N
-34	GAME	PS1	Play Station Game	\N
-35	GAME	PS2	Play Station 2 Game	\N
-36	GAME	PS3	Play Station 3 Game	\N
-37	GAME	PS4	Play Station 4 Game	\N
-38	GAME	PS5	Play Station 5 Game	\N
+6	MOVIE	BLURAY3D	BluRay 3D Disc	\N
+7	MOVIE	UHD_4K	4K Ultra High Definition	\N
+8	MUSIC	8TRACK	8 Track Tape	\N
+9	MUSIC	VINYL LP	Vinyl 12 Long Play 33 1/3RPM	\N
+10	MUSIC	VINYL EP	Vinyl 10 Extended Play 45RPM	\N
+11	MUSIC	VINYL SP	Vinyl 7 Standard Play 45RPM	\N
+12	MUSIC	CASSETTE	Cassette Tape	\N
+13	MUSIC	CD	Compact Disc	\N
+14	MUSIC	SACD	Super Audio Compact Disc	\N
+15	MUSIC	DVD-AUDIO	DVD Audio Disc	\N
+16	MUSIC	BLUSPEC-CD	Blu-spec Compact Disc	\N
+17	BOOK	HARDCOVER	Hardcover Book	\N
+18	BOOK	PAPERBACK	Paperback Book	\N
+19	BOOK	AUDIOBOOK-CD	Compact Disc Audio Book	\N
+20	GAME	CARTRIDGE	Game Cartridge	\N
+21	GAME	DISC	Game Disc (CD/DVD/BluRay)	\N
+22	GAME	TABLETOP	TableTop Game (Board/Dice/Card/Etc)	\N
+23	GAME	EXPAN	Game Expansion	\N
+24	GAME	PC	PC Game	\N
+25	GAME	XBOX	Xbox Game	\N
+26	GAME	XBOX360	Xbox 360 Game	\N
+27	GAME	XBOXONE	Xbox One Game	\N
+28	GAME	SWITCH	Nintendo Switch Game	\N
+29	GAME	SWITCH2	Nintendo Switch 2 Game	\N
+30	GAME	WII	Nintendo WII Game	\N
+31	GAME	NDS	Nintendo DS Game	\N
+32	GAME	NGC	Nintendo Game Cube Game	\N
+33	GAME	GBA	Nintendo Game Boy Advanced Game	\N
+34	GAME	PSP	Play Station Portable Game	\N
+35	GAME	PS1	Play Station Game	\N
+36	GAME	PS2	Play Station 2 Game	\N
+37	GAME	PS3	Play Station 3 Game	\N
+38	GAME	PS4	Play Station 4 Game	\N
+39	GAME	PS5	Play Station 5 Game	\N
 \.
 
 
@@ -396,7 +397,7 @@ SELECT pg_catalog.setval('catalog.lookup_table_lookup_id_seq', 1, false);
 -- Name: media_format_media_format_id_seq; Type: SEQUENCE SET; Schema: catalog; Owner: -
 --
 
-SELECT pg_catalog.setval('catalog.media_format_media_format_id_seq', 38, true);
+SELECT pg_catalog.setval('catalog.media_format_media_format_id_seq', 39, true);
 
 
 --

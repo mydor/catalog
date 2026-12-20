@@ -7,6 +7,7 @@ pgvector
 psycopg
 psycopg-binary
 pytest
+pytest-cov
 sqlalchemy
 sqlalchemy[asyncio]
 typing_extensions

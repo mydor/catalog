@@ -4,6 +4,7 @@ Each test creates and drops a uniquely named schema, leaving other schemas
 untouched.
 """
 
+import logging
 import os
 import uuid
 from types import SimpleNamespace
@@ -66,6 +67,7 @@ def postgres_etl(monkeypatch):
                 sqlalchemy.DateTime(timezone=True),
                 nullable=True,
             )
+            status = sqlalchemy.Column(sqlalchemy.String, nullable=False)
 
         class EtlJobORM(Base):
             __tablename__ = "etl_job"
@@ -78,9 +80,14 @@ def postgres_etl(monkeypatch):
             )
             import_batch_id = sqlalchemy.Column(sqlalchemy.Integer, nullable=False)
             job_name = sqlalchemy.Column(sqlalchemy.String, nullable=False)
+            phase = sqlalchemy.Column(sqlalchemy.String, nullable=True)
             started_at = sqlalchemy.Column(
                 sqlalchemy.DateTime(timezone=True),
-                nullable=False,
+                nullable=True,
+            )
+            completed_at = sqlalchemy.Column(
+                sqlalchemy.DateTime(timezone=True),
+                nullable=True,
             )
             status = sqlalchemy.Column(sqlalchemy.String, nullable=False)
             rows_processed = sqlalchemy.Column(sqlalchemy.Integer, nullable=False)
@@ -90,7 +97,10 @@ def postgres_etl(monkeypatch):
         class StagingBooksORM(Base):
             __tablename__ = "stg_books"
             __table_args__ = (
-                sqlalchemy.UniqueConstraint("source_row_number"),
+                sqlalchemy.UniqueConstraint(
+                    "import_batch_id",
+                    "source_row_number",
+                ),
                 {"schema": schema},
             )
 
@@ -129,11 +139,9 @@ def postgres_etl(monkeypatch):
         monkeypatch.setattr(etl, "db_connect", lambda: None)
         monkeypatch.setattr(etl, "get_primary_fqdn", lambda: "etl.example.test")
         monkeypatch.setattr(etl, "get_primary_ip", lambda: "192.0.2.9")
-        etl.staging_batch.cache_clear()
 
         yield SimpleNamespace(engine=engine, session=session, models=models)
     finally:
-        etl.staging_batch.cache_clear()
         if session is not None:
             session.close()
         if schema_created:
@@ -142,7 +150,7 @@ def postgres_etl(monkeypatch):
         engine.dispose()
 
 
-def test_postgres_persists_staging_rows_and_raw_jsonb(postgres_etl, capsys):
+def test_postgres_persists_staging_rows_and_raw_jsonb(postgres_etl):
     df = pd.DataFrame(
         {
             "title": ["Dune"],
@@ -153,19 +161,17 @@ def test_postgres_persists_staging_rows_and_raw_jsonb(postgres_etl, capsys):
         index=pd.Index([7], name="#"),
     )
 
-    etl.store_staging(
+    assert etl.store_staging(
         df,
         orm=postgres_etl.models.staging_books,
         batch_id=18,
-    )
-    assert "Total rows: 1, Inserted rows: 1" in capsys.readouterr().out
+    ) == (1, 1)
 
-    etl.store_staging(
+    assert etl.store_staging(
         df,
         orm=postgres_etl.models.staging_books,
         batch_id=18,
-    )
-    assert "Total rows: 1, Inserted rows: 0" in capsys.readouterr().out
+    ) == (1, 0)
 
     row = postgres_etl.session.scalar(
         sqlalchemy.select(postgres_etl.models.staging_books)
@@ -183,7 +189,7 @@ def test_postgres_persists_staging_rows_and_raw_jsonb(postgres_etl, capsys):
     }
 
 
-def test_postgres_persists_batches_and_jobs(postgres_etl, tmp_path, capsys):
+def test_postgres_persists_batches_and_jobs(postgres_etl, tmp_path, caplog):
     source = tmp_path / "catalog.xlsx"
     source.touch()
     workbook = Workbook(path=source, sheets={}, sha256="test-sha256")
@@ -191,19 +197,24 @@ def test_postgres_persists_batches_and_jobs(postgres_etl, tmp_path, capsys):
     batch = etl.staging_batch(workbook, "Books", user_id=4)
     assert batch is not None
     assert batch.import_batch_id is not None
-    assert batch.source_filename == f"{source.resolve().as_uri()}#Books"
+    assert batch.source_filename == source.resolve().as_uri()
     assert batch.source_sha256 == "test-sha256"
 
-    etl.staging_batch.cache_clear()
-    reloaded_batch = etl.staging_batch(workbook, "Books", user_id=4)
+    reloaded_batch = etl.staging_batch(
+        workbook,
+        "Books",
+        user_id=4,
+        batch_id=batch.import_batch_id,
+    )
     assert reloaded_batch is not None
     assert reloaded_batch.import_batch_id == batch.import_batch_id
 
-    job = etl.etl_job("Books", batch_id=batch.import_batch_id)
+    with caplog.at_level(logging.INFO, logger=etl.logger.name):
+        job = etl.etl_job("Books", batch_id=batch.import_batch_id)
     reloaded_job = etl.etl_job("Books", batch_id=batch.import_batch_id)
 
     assert job.etl_job_id is not None # pyright: ignore[reportAttributeAccessIssue]  # fmt: skip
     assert reloaded_job.etl_job_id == job.etl_job_id # pyright: ignore[reportAttributeAccessIssue]  # fmt: skip
     assert job.status == "pending" # pyright: ignore[reportAttributeAccessIssue]  # fmt: skip
     assert job.rows_processed == job.rows_loaded == job.rows_failed == 0 # pyright: ignore[reportAttributeAccessIssue]  # fmt: skip
-    assert "Added ETL job id:" in capsys.readouterr().out
+    assert "Created ETL job id" in caplog.text
