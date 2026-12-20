@@ -193,7 +193,7 @@ def test_prepare_non_book_sheet_without_custom_transform(tmp_path):
     ("sheet_name", "identity_header", "identity", "media_column", "list_column"),
     [
         ("Movies", "Title", "A Film", "media_format", "_media_format"),
-        ("Music", "Album", "An Album", "media_type", "_media_type"),
+        ("Music", "Album", "An Album", "media_format", "_media_format"),
     ],
 )
 @pytest.mark.parametrize(

@@ -282,7 +282,7 @@ def _to_csv_line(values: Sequence[str]) -> str:
     return buffer.getvalue().strip()
 
 
-def _prepare_media_type(df: pd.DataFrame) -> pd.DataFrame:
+def _prepare_media_format(df: pd.DataFrame) -> pd.DataFrame:
     """Split media types on '/' and unique values"""
     media_columns = df.filter(regex=r"^Media$")
     if media_columns.shape[1]:
@@ -394,13 +394,13 @@ SHEET_SPECS: Mapping[str, SheetSpec] = {
             "Added": "added_on",
             "Updated": "updated_on",
         },
-        transform=_prepare_media_type,
+        transform=_prepare_media_format,
     ),
     "Music": SheetSpec(
         nan_col_check="Album",
         column_mapping={
-            "Media": "media_type",
-            "_media": "_media_type",
+            "Media": "media_format",
+            "_media": "_media_format",
             "Artist": "artist",
             "Album": "album_title",
             "Year": "release_year",
@@ -411,7 +411,7 @@ SHEET_SPECS: Mapping[str, SheetSpec] = {
             "Added": "added_on",
             "Updated": "updated_on",
         },
-        transform=_prepare_media_type,
+        transform=_prepare_media_format,
     ),
 }
 

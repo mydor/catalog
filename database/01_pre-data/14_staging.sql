@@ -260,7 +260,7 @@ CREATE TABLE staging.stg_music (
     stg_music_id bigint NOT NULL,
     import_batch_id bigint NOT NULL,
     source_row_number integer,
-    media_type text,
+    media_format text,
     artist text,
     album_title text,
     release_year text,

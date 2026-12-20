@@ -71,7 +71,7 @@ COPY staging.stg_movies (stg_movie_id, import_batch_id, source_row_number, media
 -- Data for Name: stg_music; Type: TABLE DATA; Schema: staging; Owner: -
 --
 
-COPY staging.stg_music (stg_music_id, import_batch_id, source_row_number, media_type, artist, album_title, release_year, edition, discs, barcode, box, added_on, updated_on, raw_record) FROM stdin;
+COPY staging.stg_music (stg_music_id, import_batch_id, source_row_number, media_format, artist, album_title, release_year, edition, discs, barcode, box, added_on, updated_on, raw_record) FROM stdin;
 \.
 
 
