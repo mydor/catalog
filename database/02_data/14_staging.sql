@@ -31,7 +31,7 @@ COPY staging.duplicate_candidate (duplicate_candidate_id, source_table, source_r
 -- Data for Name: etl_job; Type: TABLE DATA; Schema: staging; Owner: -
 --
 
-COPY staging.etl_job (etl_job_id, import_batch_id, job_name, started_at, completed_at, status, rows_processed, rows_loaded, rows_failed) FROM stdin;
+COPY staging.etl_job (etl_job_id, import_batch_id, job_name, phase, started_at, completed_at, status, rows_processed, rows_loaded, rows_failed) FROM stdin;
 \.
 
 
