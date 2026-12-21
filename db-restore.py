@@ -256,6 +256,8 @@ def restore_backup(
                     psql_database,
                     "-v",
                     "ON_ERROR_STOP=1",
+                    "-q",
+                    "-o", "/dev/null",
                     "-f",
                     str(restore_file),
                 ],
